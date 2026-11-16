@@ -575,7 +575,11 @@ func authResultDialog() string {
 // the nav-bar auth UI. It opens/closes the login dialog, shows the clock
 // standby animation while the Argon2id derivation round-trips, and polls
 // /auth/state to render the global lock countdown shared across all
-// sessions. Injected into _head at Setup() time.
+// sessions. Polling is demand-driven to protect low-power clients and the
+// daemon: it re-checks every 20s while nothing is locked, every 1s while a
+// lock countdown is live, pauses entirely while the tab is hidden, and
+// re-checks immediately when the tab becomes visible again.
+// Injected into _head at Setup() time.
 const _authJS = `<script>
 function openAuthDialog(msg){var d=document.getElementById('auth-dialog');if(!d)return;d.hidden=false;var e=document.getElementById('auth-err');if(msg&&e){e.textContent=msg;e.hidden=false;}var p=document.getElementById('auth-password');if(p)p.focus();}
 function closeAuthDialog(){var d=document.getElementById('auth-dialog');if(d)d.hidden=true;stopAuthPoll();}
@@ -589,24 +593,41 @@ function authCheckStart(){
  if(chk)chk.hidden=false;if(f)f.style.opacity='.35';var s=document.getElementById('auth-submit');if(s)s.disabled=true;
  window._authTo=setTimeout(function(){var c=document.querySelector('.auth-dialog');if(c)c.innerHTML='<div class="auth-dialog-title">verifying ...</div><div class="auth-checking-text">Argon2id derivation in progress (this can take a few seconds) &#8212; the page reloads automatically</div>';},400);
  return true;}
+var _authLockActive=false;
 function authPollLock(){
  var box=document.getElementById('auth-wait');var txt=document.getElementById('auth-wait-text');var sub=document.getElementById('auth-submit');var nb=document.getElementById('auth-lock');
  fetch('/auth/state').then(function(r){return r.json()}).then(function(j){
   if(j.lock_seconds>0){
+   _authLockActive=true;
    if(box){box.hidden=false;var m=Math.floor(j.lock_seconds/60),s2=j.lock_seconds%60;var c=(m>0)?(m+'m '+s2+'s'):((j.lock_seconds>=10)?j.lock_seconds+' seconds':j.lock_seconds+' second');if(txt)txt.textContent='login locked for all sessions: '+c+' (attempt '+j.fails+')';}
    if(sub)sub.disabled=true;
    if(nb)nb.textContent='LOCK '+c;
+   // locked: poll every second so the countdown stays live
+   restartAuthPoll(1000);
   }else{
+   _authLockActive=false;
    if(box)box.hidden=true;if(sub)sub.disabled=false;if(nb)nb.textContent='ADMIN LOCKED';
+   // nothing locked: only push when really needed. Re-check at a slow
+   // cadence (and immediately on tab focus) instead of hammering the
+   // server once per second from every open client, forever.
+   restartAuthPoll(20000);
   }
- }).catch(function(){});
+ }).catch(function(){restartAuthPoll(5000);});
 }
+function restartAuthPoll(ms){
+ if(window._authPoll){clearInterval(window._authPoll);window._authPoll=null;}
+ window._authPoll=setInterval(authPollLock,ms);
+}
+document.addEventListener('visibilitychange',function(){
+ if(document.hidden){stopAuthPoll();}
+ else{authPollLock();}
+});
 document.addEventListener('DOMContentLoaded',function(){
  var f=document.getElementById('auth-form');
  if(f)f.addEventListener('submit',function(){authCheckStart();});
  var q=new URLSearchParams(window.location.search);
  if(q.get('auth')==='fail'){var w=parseInt(q.get('wait')||'0',10);var msg=w>0?('Login failed. The password was not accepted. Login is locked for '+w+' seconds (shared across all sessions). You can try again after the lock expires.'):'Login failed. The password you entered was not accepted. You can try again at any time.';showAuthResultDialog(msg);}
  if(q.get('auth')==='locked'){showAuthInfoDialog('monitoring mode: action locked, please authenticate first');}
- stopAuthPoll();window._authPoll=setInterval(authPollLock,1000);authPollLock();
+ authPollLock();
 });
 </script>`

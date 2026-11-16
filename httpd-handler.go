@@ -122,7 +122,7 @@ func getReviewBanner() string {
 	if !reviewPending.Load() {
 		return _empty
 	}
-	return "<div class=\"review-banner\"><span class=\"review-pulse\"></span><span class=\"review-text\">Changes detected &#8212; AI security review in progress, not yet committed</span></div>" + _lf
+	return "<div class=\"review-banner\"><span class=\"review-dot\"></span><span class=\"review-text\">Changes detected &#8212; AI security review in progress, not yet committed</span></div>" + _lf
 }
 
 // headHTML

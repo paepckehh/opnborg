@@ -269,6 +269,22 @@ The test suite lives in `littlehelper_test.go` (package `opnborg`) and covers en
 - `config.dirty` is an `atomic.Bool` — always `.Store()`/`.Load()`, never `=`.
 - `hive`, `unifiStatus`, and `unifiWatchStatus` are package globals guarded by `hiveMutex`/`unifiMutex`/`unifiWatchMutex`. Mutate only under the matching lock.
 - `gofmt -s` (simplify) is enforced; run `make check` before committing.
+- **WebUI low-resource budget** — the WebUI must stay smooth on low-RAM /
+  low-CPU clients running the Firefox engine. Never reintroduce:
+  `backdrop-filter` glass blur (main-thread re-blur while scrolling),
+  full-screen animated/blur background layers, decorative `@keyframes`
+  loops, glow `text-shadow`/`box-shadow` piles, SMIL `<animate>` status
+  SVGs, or client-side fake-tween timers. Status meaning is carried by
+  color, not motion. The only remaining animations are the auth derivation
+  clock and the `prefers-reduced-motion` opt-out. `TestWebUILowResourceBudget`
+  guards this invariant.
+- **WebUI client-server communication is demand-driven** — polling happens
+  only when the data can actually change: the `/auth/state` poll re-checks
+  every 20s while nothing is locked, every 1s only while a lock countdown
+  is live, pauses entirely on `document.hidden`, and re-checks on tab
+  focus. The `/progress` dashboard poll pauses (4x slower) while the tab
+  is hidden, and its progress bar derives from real capture data (no fake
+  tween). Do not add fixed-cadence polling that runs while the page is idle.
 - WebUI nav and hive member controls must never shrink: `nav a`, `.member-links a` and
   `.member-links button` carry `flex-shrink:0` / `white-space:nowrap` so long labels wrap
   instead of clipping inside the flex row.

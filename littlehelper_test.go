@@ -9718,6 +9718,43 @@ func TestApprovalOperatorLabelNoDuplicateBy(t *testing.T) {
 	}
 }
 
+// TestWebUILowResourceBudget pins the low-resource client optimizations:
+// no full-screen blur/glass filters, no SMIL-animated status SVGs, no
+// fake-tween progress timer, and a demand-driven auth-state poll. All of
+// these used to burn CPU on every frame (Firefox engine, low-RAM clients).
+func TestWebUILowResourceBudget(t *testing.T) {
+	// no glass blur filters left anywhere in the stylesheet
+	if strings.Contains(_css, "backdrop-filter:") {
+		t.Errorf("_css must not carry backdrop-filter (glass blur) — heavy paint cost on Firefox")
+	}
+	if strings.Contains(_css, "animation:aurora") {
+		t.Errorf("_css must not carry the animated full-screen aurora layer")
+	}
+	// status SVGs are static — no SMIL <animate> elements
+	for name, svg := range map[string]string{"_fail": _fail, "_na": _na, "_degraded": _degraded} {
+		if strings.Contains(svg, "<animate") {
+			t.Errorf("%s must be a static SVG (no SMIL <animate>)", name)
+		}
+	}
+	// force dashboard: real progress only, no client-side fake tween loop
+	if strings.Contains(_forceDashboard, "fakeTimer") || strings.Contains(_forceDashboard, "fakePct") {
+		t.Errorf("force dashboard must not run a fake progress tween timer")
+	}
+	if !strings.Contains(_forceDashboard, "document.hidden") {
+		t.Errorf("force dashboard must pause polling while the tab is hidden")
+	}
+	// auth state poll is demand-driven: slow cadence when unlocked, fast
+	// only while a lock countdown is live, stopped while the tab is hidden
+	for _, want := range []string{"restartAuthPoll", "20000", "visibilitychange", "document.hidden"} {
+		if !strings.Contains(_authJS, want) {
+			t.Errorf("_authJS must poll /auth/state on demand (missing %q)", want)
+		}
+	}
+	if strings.Contains(_authJS, "setInterval(authPollLock,1000);authPollLock()") {
+		t.Errorf("_authJS must not poll /auth/state every second unconditionally")
+	}
+}
+
 // TestForceRedirectsWhenOPNBackupDisabled verifies /force does not hand an
 // OPN-less deployment (e.g. Unifi-only) the animated pass dashboard: its
 // busy/pass counters can never advance, so the page would only time out.
