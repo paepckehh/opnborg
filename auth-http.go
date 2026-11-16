@@ -581,31 +581,32 @@ func authResultDialog() string {
 // re-checks immediately when the tab becomes visible again.
 // Injected into _head at Setup() time.
 const _authJS = `<script>
-function openAuthDialog(msg){var d=document.getElementById('auth-dialog');if(!d)return;d.hidden=false;var e=document.getElementById('auth-err');if(msg&&e){e.textContent=msg;e.hidden=false;}var p=document.getElementById('auth-password');if(p)p.focus();}
+function openAuthDialog(msg){var d=document.getElementById('auth-dialog');if(!d)return;d.hidden=false;var e=document.getElementById('auth-err');if(msg&&e){e.textContent=msg;e.hidden=false;}var p=document.getElementById('auth-password');if(p)p.focus();resumeAuthPoll();}
 function closeAuthDialog(){var d=document.getElementById('auth-dialog');if(d)d.hidden=true;stopAuthPoll();}
 function showAuthInfoDialog(msg){var d=document.getElementById('auth-info-dialog');if(!d)return;d.hidden=false;var m=document.getElementById('auth-info-msg');if(msg&&m){m.textContent=msg;m.hidden=false;}else if(m){m.hidden=true;}}
 function closeAuthInfoDialog(){var d=document.getElementById('auth-info-dialog');if(d)d.hidden=true;}
 function showAuthResultDialog(msg){var d=document.getElementById('auth-result-dialog');if(!d)return;d.hidden=false;var m=document.getElementById('auth-result-msg');if(m){m.textContent=msg||'The password you entered was not accepted.';m.hidden=false;}}
 function closeAuthResultDialog(){var d=document.getElementById('auth-result-dialog');if(d)d.hidden=true;var u=new URL(window.location.href);u.search='';window.history.replaceState({},'',u);}
-function stopAuthPoll(){if(window._authPoll){clearInterval(window._authPoll);window._authPoll=null;}}
-function authCheckStart(){
- var chk=document.getElementById('auth-checking');var f=document.getElementById('auth-form');
- if(chk)chk.hidden=false;if(f)f.style.opacity='.35';var s=document.getElementById('auth-submit');if(s)s.disabled=true;
- window._authTo=setTimeout(function(){var c=document.querySelector('.auth-dialog');if(c)c.innerHTML='<div class="auth-dialog-title">verifying ...</div><div class="auth-checking-text">Argon2id derivation in progress (this can take a few seconds) &#8212; the page reloads automatically</div>';},400);
- return true;}
-var _authLockActive=false;
+function stopAuthPoll(){window._authPollPaused=true;if(window._authPoll){clearInterval(window._authPoll);window._authPoll=null;}}
+function resumeAuthPoll(){window._authPollPaused=false;authPollLock();}
+function restartAuthPoll(ms){
+ if(window._authPollPaused)return;
+ if(window._authPoll){clearInterval(window._authPoll);window._authPoll=null;}
+ window._authPoll=setInterval(authPollLock,ms);
+}
 function authPollLock(){
  var box=document.getElementById('auth-wait');var txt=document.getElementById('auth-wait-text');var sub=document.getElementById('auth-submit');var nb=document.getElementById('auth-lock');
  fetch('/auth/state').then(function(r){return r.json()}).then(function(j){
-  if(j.lock_seconds>0){
-   _authLockActive=true;
-   if(box){box.hidden=false;var m=Math.floor(j.lock_seconds/60),s2=j.lock_seconds%60;var c=(m>0)?(m+'m '+s2+'s'):((j.lock_seconds>=10)?j.lock_seconds+' seconds':j.lock_seconds+' second');if(txt)txt.textContent='login locked for all sessions: '+c+' (attempt '+j.fails+')';}
+  var secs=j.lock_seconds||0;
+  var m=Math.floor(secs/60),s2=secs%60;
+  var c=(m>0)?(m+'m '+s2+'s'):((secs>=10)?secs+' seconds':secs+' second');
+  if(secs>0){
+   if(box){box.hidden=false;if(txt)txt.textContent='login locked for all sessions: '+c+' (attempt '+j.fails+')';}
    if(sub)sub.disabled=true;
    if(nb)nb.textContent='LOCK '+c;
    // locked: poll every second so the countdown stays live
    restartAuthPoll(1000);
   }else{
-   _authLockActive=false;
    if(box)box.hidden=true;if(sub)sub.disabled=false;if(nb)nb.textContent='ADMIN LOCKED';
    // nothing locked: only push when really needed. Re-check at a slow
    // cadence (and immediately on tab focus) instead of hammering the
@@ -614,13 +615,9 @@ function authPollLock(){
   }
  }).catch(function(){restartAuthPoll(5000);});
 }
-function restartAuthPoll(ms){
- if(window._authPoll){clearInterval(window._authPoll);window._authPoll=null;}
- window._authPoll=setInterval(authPollLock,ms);
-}
 document.addEventListener('visibilitychange',function(){
  if(document.hidden){stopAuthPoll();}
- else{authPollLock();}
+ else{resumeAuthPoll();}
 });
 document.addEventListener('DOMContentLoaded',function(){
  var f=document.getElementById('auth-form');
@@ -628,6 +625,6 @@ document.addEventListener('DOMContentLoaded',function(){
  var q=new URLSearchParams(window.location.search);
  if(q.get('auth')==='fail'){var w=parseInt(q.get('wait')||'0',10);var msg=w>0?('Login failed. The password was not accepted. Login is locked for '+w+' seconds (shared across all sessions). You can try again after the lock expires.'):'Login failed. The password you entered was not accepted. You can try again at any time.';showAuthResultDialog(msg);}
  if(q.get('auth')==='locked'){showAuthInfoDialog('monitoring mode: action locked, please authenticate first');}
- authPollLock();
+ resumeAuthPoll();
 });
 </script>`

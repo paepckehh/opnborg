@@ -49,12 +49,12 @@ const (
 </div>
 <div class="fd-console-wrap">
 <div class="fd-console-head">live backup stream</div>
-<div class="fd-console" id="fd-console" role="log" aria-live="polite"><div class="fd-line fd-muted">waiting for backup pass to start...</div></div>
+<div class="fd-console" id="fd-console" role="log" aria-live="polite"><div class="fd-line fd-muted" id="fd-placeholder">waiting for backup pass to start...</div></div>
 </div>
 <div class="fd-hint" id="fd-hint">redirecting back to the hive view when the pass completes</div>
 </div>
 </section>
-<section class="fd-done-box" id="fd-done-overlay">
+<section class="fd-done-box" id="fd-done-overlay" hidden>
 <div class="fd-done-title" id="fd-done-title">backup complete</div>
 <div class="fd-done-summary" id="fd-done-summary"></div>
 <div class="fd-done-hint" id="fd-done-hint">returning to the hive view in <span id="fd-countdown">6</span>s &#8212; click anywhere to extend, or <button type="button" class="btn btn-force fd-stay-btn" id="fd-stay">[ Stay ]</button> to keep this page</div>
@@ -127,13 +127,12 @@ const (
     errors:document.getElementById('fd-errors'),
     hint:document.getElementById('fd-hint'),
     overlay:document.getElementById('fd-done-overlay'),
-    doneTitle:document.getElementById('fd-done-title'),
     doneSummary:document.getElementById('fd-done-summary'),
     doneHint:document.getElementById('fd-done-hint'),
     countdown:document.getElementById('fd-countdown')
   };
   let since=0, lineCount=0, srvCount=0, chCount=0, erCount=0, seen=new Set(), seenSrv=new Set(), sawBusy=false, done=false, redirected=false;
-  let holdDeadline=0, countdownTimer=null;
+  let holdDeadline=0, countdownTimer=null, lastElapsed='00:00';
   const esc=(s)=>s.replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function classify(msg){
     if(/ERROR|FAIL|UNABLE/.test(msg))return'fd-err';
@@ -147,10 +146,13 @@ const (
     return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
   }
   function bump(node,val){
-    if(String(node.textContent)===String(val))return;
+    if(!node||String(node.textContent)===String(val))return;
     node.textContent=val;
   }
-  function addLine(l){
+  // addLine renders into a detached fragment so a burst of lines (a full
+  // force pass can emit hundreds at once) costs ONE layout pass instead of
+  // one append + one forced scroll per line on the client.
+  function addLine(l,frag){
     if(seen.has(l.seq))return;
     seen.add(l.seq);
     lineCount++;
@@ -159,16 +161,18 @@ const (
     const div=document.createElement('div');
     div.className='fd-line '+classify(l.msg);
     div.innerHTML='<span class="fd-ts">'+ts+'</span><span class="fd-br">|</span>'+esc(l.msg);
-    el.console.appendChild(div);
-    el.console.scrollTop=el.console.scrollHeight;
+    frag.appendChild(div);
   }
   function setStats(lines){
     for(const m of lines){
       if(/\[BACKUP\]\[START\]\[SERVER\]|\[BACKUP\]\[SERVER\]\[NO-CHANGE\]|\[BACKUP\]\[OK\]|\[BACKUP\]\[ERROR\]/.test(m.msg)){
-        const mm=/SERVER\] ([^ ]+)/.exec(m.msg);if(mm&&!seenSrv.has(mm[1])){seenSrv.add(mm[1]);srvCount++;}
+        const mm=/SERVER\] ([^ ]+)/.exec(m.msg);
+        if(mm&&!seenSrv.has(mm[1])){seenSrv.add(mm[1]);srvCount++;}
       }
-      if(/OK|SUCCESS|STORE-CHECKIN/.test(m.msg))chCount++;
-      if(/ERROR|FAIL/.test(m.msg))erCount++;
+      // changes: an actual store check-in, not every OK/SUCCESS line
+      if(/\[STORE-CHECKIN\]/.test(m.msg))chCount++;
+      // errors: a real tagged failure, not the word "fail" in a host name
+      if(/\[ERROR\]|\[FAIL\]/.test(m.msg))erCount++;
     }
     bump(el.lines,lineCount);
     bump(el.servers,srvCount);
@@ -178,13 +182,13 @@ const (
   function renderSummary(){
     el.doneSummary.innerHTML=
       '<b>'+lineCount+'</b> log lines &middot; <b>'+srvCount+'</b> servers &middot; <b>'+chCount+'</b> changes &middot; <b>'+erCount+'</b> errors<br>'+
-      'elapsed <b>'+el.elapsed.textContent+'</b>';
+      'elapsed <b>'+lastElapsed+'</b>';
   }
-  function finish(){
+  function finish(title){
     if(done)return;
     done=true;
     el.root.classList.add('fd-done');
-    el.status.textContent='[ backup complete ]';
+    el.status.textContent=title||'[ backup complete ]';
     holdDeadline=Date.now()+HOLD_MS;
     el.pct.textContent='100%';
     el.bar.style.inset='0 0 0 0';
@@ -215,35 +219,51 @@ const (
     holdDeadline=Math.max(holdDeadline,Date.now())+CLICK_EXTEND_MS;
     el.doneHint.classList.add('fd-extend-flash');
   });
-  // progress is derived from real poll data only: lines seen / servers
-  // reached / total line count of the capture buffer. No fake tween
-  // (the old client-side 140ms setInterval burned CPU on low-power
-  // clients while displaying a made-up percentage).
-  function updateProgress(captured){
-    if(done||!captured)return;
-    const pct=Math.min(99,Math.round((lineCount/captured)*100));
+  // Real progress only: servers done / configured targets, both fed by the
+  // server snapshot. No fabricated percentage and no client-side tween.
+  function updateProgress(targets){
+    if(done)return;
+    if(!targets){el.pct.textContent='';el.bar.style.inset='0 0 0 0';return;}
+    const pct=Math.min(100,Math.round((srvCount/targets)*100));
     el.pct.textContent=pct+'%';
     el.bar.style.inset='0 '+(100-pct)+'% 0 0';
   }
   async function poll(){
-    if(redirected)return;
+    if(redirected||done)return;
     if(document.hidden){setTimeout(poll,POLL_MS*4);return;}
     try{
       const r=await fetch('/progress?since='+since,{cache:'no-store',headers:{'Cache-Control':'no-store'}});
       const d=await r.json();
       const fresh=[];
-      for(const l of d.lines||[]){if(l.seq>since){since=l.seq;fresh.push(l);}addLine(l);}
+      const frag=document.createDocumentFragment();
+      for(const l of d.lines||[]){if(l.seq>since){since=l.seq;fresh.push(l);}addLine(l,frag);}
+      if(frag.childNodes.length){
+        const ph=document.getElementById('fd-placeholder');
+        if(ph)ph.remove();
+        el.console.appendChild(frag);
+        el.console.scrollTop=el.console.scrollHeight;
+      }
       setStats(fresh);
-      updateProgress(d.captured||0);
-      el.elapsed.textContent=fmtMs(d.elapsed_ms||0);
-      if(d.busy){sawBusy=true;armTimeout();}
+      updateProgress(d.targets||0);
+      // only a live pass advances the timer: the final busy=false poll must
+      // not reset the clock to 00:00 in the completion summary
+      if(d.busy){
+        sawBusy=true;
+        lastElapsed=fmtMs(d.elapsed_ms||0);
+        el.elapsed.textContent=lastElapsed;
+        armTimeout();
+      }
       if(sawBusy&&!d.busy){finish();return;}
       if(FORCE>0&&d.armed_for===FORCE&&!d.busy){finish();return;}
     }catch(e){/* transient */}
     setTimeout(poll,POLL_MS);
   }
   let timeoutID=null;
-  function onTimeout(){if(!done){el.status.textContent='[ backup timed out ]';el.hint.textContent='timeout: redirecting back to the hive view';finish();}}
+  function onTimeout(){
+    if(done)return;
+    el.hint.textContent='timeout: redirecting back to the hive view';
+    finish('[ backup timed out ]');
+  }
   function armTimeout(){if(timeoutID)clearTimeout(timeoutID);timeoutID=setTimeout(onTimeout,MAX_WAIT_MS);}
   armTimeout();
   poll();
@@ -264,6 +284,33 @@ const (
 
 	_unifi = `<svg fill="#0559C9" role="img" width="1em" height="1em" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Ubiquiti</title><path d="M23.1627 0h-1.4882v1.4882h1.4882zm-5.2072 10.4226V7.4409l.0007.001h2.9755v2.9762h2.9756v.9433c0 1.0906-.0927 2.3827-.306 3.3973-.1194.5672-.3004 1.1308-.5127 1.672-.2175.5537-.468 1.0841-.7408 1.5595a11.6795 11.6795 0 0 1-1.2456 1.7762l-.0253.0294-.0417.0488c-.1148.1347-.2283.2679-.3531.398a11.7612 11.7612 0 0 1-.4494.4492c-1.9046 1.8343-4.3861 2.98-6.9808 3.243-.3122.032-.939.0652-1.2519.0652-.3139-.001-.9397-.0331-1.252-.0651-2.5946-.263-5.0761-1.4097-6.9806-3.243a11.75 11.75 0 0 1-.4495-.4494c-.131-.1356-.249-.2748-.3683-.4154l-.0006-.0004-.0512-.0603a11.6576 11.6576 0 0 1-1.2456-1.7762c-.2727-.4763-.5233-1.0058-.7408-1.5595-.2123-.5414-.3933-1.1048-.5128-1.6718C.1854 13.743.0927 12.452.0927 11.3616V.1864h5.9518v10.2362s0 .7847.0099 1.0415l.0022.0599v.0004c.0127.332.0247.6575.0594.9812.098.919.3014 1.7913.7203 2.5288.1213.213.2443.42.3915.616.8953 1.1939 2.2577 2.0901 3.9573 2.3398.2022.0294.6108.0552.8149.0552.204 0 .6125-.0258.8149-.0552 1.6996-.2497 3.062-1.146 3.9573-2.3398.148-.196.2701-.403.3914-.616.419-.7375.6224-1.6095.7204-2.5288.0346-.3243.047-.6503.0594-.9831l.0022-.0584c.0099-.2568.0099-1.0415.0099-1.0415zm.7427-8.19h2.2326v2.2319h2.9764v2.9764h-2.9764V4.4654h-2.2326V2.2328Z"/></svg>`
 )
+
+// _refreshJS replaces the hive index <meta http-equiv="refresh">: a meta
+// refresh reloads even while the operator has the auth dialog open (losing
+// everything typed) and while the tab sits in the background. This timer
+// reloads only when the page is visible and idle, and re-checks the
+// remaining time as soon as the tab regains focus.
+const _refreshJS = `<script>
+(function(){
+  var REFRESH_MS=60000, due=Date.now()+REFRESH_MS;
+  function busy(){
+    if(document.hidden)return true;
+    var a=document.activeElement;
+    if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.tagName==='SELECT'))return true;
+    var ids=['auth-dialog','auth-info-dialog','auth-result-dialog'];
+    for(var i=0;i<ids.length;i++){var d=document.getElementById(ids[i]);if(d&&!d.hidden)return true;}
+    return false;
+  }
+  setInterval(function(){
+    if(Date.now()<due)return;
+    if(busy()){due=Date.now()+5000;return;}
+    window.location.reload();
+  },5000);
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden)due=Math.min(due,Date.now()+1000);
+  });
+})();
+</script>`
 
 // _css is the modern stylesheet injected into the HTML head at Setup() time.
 // Theme colors are wired through CSS custom properties so that the

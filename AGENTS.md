@@ -281,10 +281,25 @@ The test suite lives in `littlehelper_test.go` (package `opnborg`) and covers en
 - **WebUI client-server communication is demand-driven** — polling happens
   only when the data can actually change: the `/auth/state` poll re-checks
   every 20s while nothing is locked, every 1s only while a lock countdown
-  is live, pauses entirely on `document.hidden`, and re-checks on tab
-  focus. The `/progress` dashboard poll pauses (4x slower) while the tab
-  is hidden, and its progress bar derives from real capture data (no fake
-  tween). Do not add fixed-cadence polling that runs while the page is idle.
+  is live, pauses entirely on `document.hidden` (via the `_authPollPaused`
+  flag, which also blocks late responses from re-arming), resumes when the
+  auth dialog reopens, and re-checks on tab focus. The `/progress`
+  dashboard poll pauses (4x slower) while the tab is hidden, stops once the
+  pass completes, and derives its progress from the server-reported
+  `targets` count (servers done / targets) — never from a fabricated
+  percentage or a client-side tween. Do not add fixed-cadence polling that
+  runs while the page is idle.
+- **The hive index does not use `<meta http-equiv="refresh">`** — that
+  reloads over an open auth dialog (throwing away the typed password) and
+  keeps reloading background tabs. `_refreshJS` (`httpd-ui.go`) reloads
+  only when the page is visible and idle (no dialog open, no input focused)
+  and re-checks one second after the tab regains focus.
+- **The audit page budgets its inline diffs** — `_auditPageDiffBudget`
+  (4 MiB rendered) caps the total diff markup on one page; commits past the
+  budget render an "open in git" note. Diffs are collapsed `<details>` but
+  still parsed into the DOM, so an unbudgeted 250-commit window could hand a
+  low-RAM client hundreds of megabytes of markup. `TestRenderAuditDiffPageBudget`
+  guards this.
 - WebUI nav and hive member controls must never shrink: `nav a`, `.member-links a` and
   `.member-links button` carry `flex-shrink:0` / `white-space:nowrap` so long labels wrap
   instead of clipping inside the flex row.

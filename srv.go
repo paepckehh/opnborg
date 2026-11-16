@@ -164,6 +164,9 @@ func srv(config *OPNCall) error {
 		// same lock or a request racing the append can read a reallocating
 		// slice header.
 		hiveMutex.Unlock()
+		// publish the target count for the forced-backup progress dashboard
+		// (real progress: servers done / targets)
+		progressTargets.Store(int64(len(servers)))
 	}
 	displayChan <- []byte("[SERVICE][OPN-BACKUP-AND-MONITORING]" + state)
 

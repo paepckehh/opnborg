@@ -28,6 +28,12 @@ const (
 	// _auditCap bounds the number of commits a single audit page walks and
 	// renders so a huge history within the window never stalls the page.
 	_auditCap = 250
+	// _auditPageDiffBudget bounds the total raw diff bytes embedded in one
+	// audit page. Diffs are rendered inline (collapsed, but still parsed into
+	// the DOM), so without a page budget a 250-commit window could hand a
+	// low-RAM client hundreds of megabytes of markup. Commits past the budget
+	// render a short "open in git" note instead of the diff body.
+	_auditPageDiffBudget = 4 << 20
 	// _auditDiffCap bounds the rendered diff payload per single commit so a
 	// full-config XML rotation does not blow up the page payload. The diff is
 	// truncated with a visible marker when it overflows.
@@ -1010,6 +1016,7 @@ func highlightAuditTagLine(body string) string {
 // each other's forms).
 func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) string {
 	var s strings.Builder
+	budget := _auditPageDiffBudget
 	s.WriteString("<div class=\"audit-list\" id=\"audit-list\">")
 	for _, c := range commits {
 		severity, needsReview, backup := auditTag(c.message)
@@ -1055,7 +1062,20 @@ func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) str
 			s.WriteString("<div class=\"audit-diff-empty\"><span class=\"dash-muted\">no diff (root commit or binary-only changes)</span></div>")
 		} else if !admin {
 			s.WriteString("<div class=\"audit-diff-locked\" title=\"detailed diff hidden in monitoring mode: authenticate to view source diff\" onclick=\"showAuthInfoDialog('diff details locked in monitoring mode, please authenticate')\"><span class=\"audit-diff-head\">unified diff &#128274; (auth required)</span><div class=\"audit-diff-locked-msg\">source diff details are hidden in monitoring mode &#8212; authenticate to view the full unified diff</div></div>")
+		} else if budget <= 0 {
+			s.WriteString("<div class=\"audit-diff-empty\"><span class=\"dash-muted\">diff omitted to keep this page light (page budget of ")
+			s.WriteString(humanBytes(int64(_auditPageDiffBudget)))
+			s.WriteString(" reached) &#8212; open the commit in git for the full diff</span></div>")
 		} else {
+			// Highlighting expands every line by a span wrapper and XML
+			// escaping, so budget the *rendered* bytes and hand the highlighter
+			// at most budget/6 raw bytes (the maximum expansion factor).
+			raw := c.diff
+			clipped := false
+			if allowance := budget / 6; len(raw) > allowance {
+				raw = truncateUTF8(raw, allowance)
+				clipped = true
+			}
 			s.WriteString("<details class=\"audit-diff\"><summary class=\"audit-diff-head\">unified diff")
 			if c.truncated {
 				s.WriteString(" <span class=\"dash-warn\">[truncated at ")
@@ -1063,7 +1083,12 @@ func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) str
 				s.WriteString("]</span>")
 			}
 			s.WriteString("</summary><pre class=\"audit-diff-body\"><code>")
-			s.WriteString(highlightDiff(c.diff))
+			body := highlightDiff(raw)
+			if clipped {
+				body += "\n<span class=\"dash-warn\">... diff truncated to keep this page light ...</span>"
+			}
+			budget -= len(body)
+			s.WriteString(body)
 			s.WriteString("</code></pre></details>")
 		}
 		s.WriteString("</details>")

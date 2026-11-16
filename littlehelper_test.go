@@ -3134,6 +3134,7 @@ func resetProgressState() {
 	passSeq.Store(0)
 	passArmedForce.Store(0)
 	forceSeq.Store(0)
+	progressTargets.Store(0)
 }
 
 // TestAppendProgressAppend verifies lines are captured in order and each gets
@@ -3251,6 +3252,9 @@ func TestProgressHandlerJSON(t *testing.T) {
 	}
 	if !snap.Busy {
 		t.Error("busy should be true during a pass")
+	}
+	if snap.Targets != 0 {
+		t.Errorf("targets = %d, want 0 on a reset state", snap.Targets)
 	}
 	if len(snap.Lines) != 2 {
 		t.Fatalf("lines = %d, want 2", len(snap.Lines))
@@ -5971,6 +5975,28 @@ func TestHighlightAuditPerformerLine(t *testing.T) {
 		if strings.Contains(got, "audit-performer-line") {
 			t.Errorf("no performer span should be emitted when no performer line present: %s", got)
 		}
+	}
+}
+
+// TestRenderAuditDiffPageBudget verifies a huge audit window cannot hand a
+// low-RAM client an unbounded page: once the per-page diff budget is spent,
+// later commits render a short note instead of the full diff body.
+func TestRenderAuditDiffPageBudget(t *testing.T) {
+	big := strings.Repeat("+x\n", _auditPageDiffBudget/2)
+	mk := func(hash string) auditCommit {
+		return auditCommit{hash: hash, author: "t", when: time.Now(), message: "m", diff: big, files: 1}
+	}
+	out := renderAuditCommits([]auditCommit{mk("aaaaaaa"), mk("bbbbbbb"), mk("ccccccc")}, "24h", true)
+	if !strings.Contains(out, "diff omitted to keep this page light") {
+		t.Errorf("expected the page budget note once the budget is spent")
+	}
+	// the first commit still renders its diff
+	if !strings.Contains(out, `<pre class="audit-diff-body">`) {
+		t.Errorf("first commit must still carry its diff")
+	}
+	// bounded output: never more than ~budget plus per-commit scaffolding
+	if len(out) > 3*_auditPageDiffBudget {
+		t.Errorf("rendered page grew to %d bytes, budget %d", len(out), _auditPageDiffBudget)
 	}
 }
 
@@ -9752,6 +9778,77 @@ func TestWebUILowResourceBudget(t *testing.T) {
 	}
 	if strings.Contains(_authJS, "setInterval(authPollLock,1000);authPollLock()") {
 		t.Errorf("_authJS must not poll /auth/state every second unconditionally")
+	}
+	// a poll response arriving after the dialog was closed (or the tab was
+	// hidden) must not silently restart the timer
+	if !strings.Contains(_authJS, "_authPollPaused") {
+		t.Errorf("_authJS must track the paused state so late responses cannot re-arm the poll")
+	}
+	// the closed-then-reopened dialog must resume the countdown poll
+	if !strings.Contains(_authJS, "resumeAuthPoll") {
+		t.Errorf("_authJS must resume polling when the auth dialog reopens")
+	}
+	// countdown text must be computed once, before the optional box update,
+	// so the nav-bar badge can never render "LOCK undefined"
+	if strings.Contains(_authJS, "nb.textContent='LOCK '+c;") &&
+		strings.Index(_authJS, "var c=") > strings.Index(_authJS, "nb.textContent='LOCK '+c;") {
+		t.Errorf("_authJS computes the lock countdown after using it")
+	}
+}
+
+// TestForceDashboardCompletionSummary verifies the forced-backup dashboard
+// keeps the real elapsed time in its completion summary and never restarts
+// polling after completion (both regressions: the final busy=false poll used
+// to reset the clock to 00:00 and the poll loop kept firing during the hold).
+func TestForceDashboardCompletionSummary(t *testing.T) {
+	if !strings.Contains(_forceDashboard, "lastElapsed") {
+		t.Errorf("force dashboard must remember the last busy elapsed time for the summary")
+	}
+	if !strings.Contains(_forceDashboard, "if(redirected||done)return;") {
+		t.Errorf("force dashboard must stop polling once the pass is done")
+	}
+	if !strings.Contains(_forceDashboard, "fd-placeholder") {
+		t.Errorf("force dashboard must clear the waiting placeholder on the first real line")
+	}
+	// the done overlay must start hidden (a missing hidden attribute made
+	// the "backup complete" box visible on page load)
+	if !strings.Contains(_forceDashboard, `id="fd-done-overlay" hidden`) {
+		t.Errorf("done overlay must carry the hidden attribute so it is invisible on load")
+	}
+	// real progress denominator comes from the server, not the ring size
+	if !strings.Contains(_forceDashboard, "d.targets") {
+		t.Errorf("force dashboard must derive progress from the server target count")
+	}
+}
+
+// TestHiveIndexRefreshIsIdleAware verifies the hive index no longer relies on
+// <meta http-equiv="refresh">, which used to reload over an open auth dialog
+// (discarding the typed password) and reloaded background tabs forever.
+func TestHiveIndexRefreshIsIdleAware(t *testing.T) {
+	// _head is only assembled when the httpd arms inside Setup(), so assert
+	// against the assembly source instead of a live config.
+	// resolve the source file next to this test file: other tests chdir
+	// around (git/store tests), so a relative path is not reliable here.
+	_, self, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "setup.go"))
+	if err != nil {
+		t.Fatalf("read setup.go: %v", err)
+	}
+	if !strings.Contains(string(raw), "_head = s.String() + _refreshJS") {
+		t.Errorf("hive index head must be assembled from the idle-aware refresh helper")
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "_head = ") && strings.Contains(line, "http-equiv") {
+			t.Errorf("hive index must not use a meta refresh: %s", line)
+		}
+	}
+	for _, want := range []string{"document.hidden", "location.reload", "auth-dialog"} {
+		if !strings.Contains(_refreshJS, want) {
+			t.Errorf("_refreshJS missing %q", want)
+		}
 	}
 }
 

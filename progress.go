@@ -47,6 +47,12 @@ var (
 	passSeq        atomic.Uint64 // incremented at the start of every backup pass
 	passArmedForce atomic.Uint64 // forceSeq value observed when the current pass began (0 = plain tick pass)
 	forceSeq       atomic.Uint64 // incremented by every /force poke
+
+	// progressTargets is the number of OPNsense targets in the current
+	// hive, published by srv() once the target list is parsed. It gives
+	// the forced-backup dashboard a real progress denominator
+	// (servers done / targets) instead of a fabricated percentage.
+	progressTargets atomic.Int64
 )
 
 // appendProgress captures a single display line into the ring buffer. It is
@@ -114,6 +120,7 @@ type progressSnapshot struct {
 	Pass     uint64         `json:"pass"`
 	Force    uint64         `json:"force"`
 	ArmedFor uint64         `json:"armed_for"`
+	Targets  int64          `json:"targets"`
 	Elapsed  int64          `json:"elapsed_ms"`
 	Captured int            `json:"captured"`
 	Lines    []progressLine `json:"lines"`
@@ -139,6 +146,7 @@ func getProgressHandler() http.Handler {
 			Pass:     passSeq.Load(),
 			Force:    forceSeq.Load(),
 			ArmedFor: passArmedForce.Load(),
+			Targets:  progressTargets.Load(),
 		}
 
 		progressMu.Lock()

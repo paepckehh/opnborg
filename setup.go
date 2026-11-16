@@ -274,7 +274,11 @@ func Setup() (*OPNCall, error) {
 		css := strings.ReplaceAll(strings.ReplaceAll(_css, "%FG%", config.Httpd.Color.FG), "%BG%", config.Httpd.Color.BG)
 		s.WriteString(css)
 		s.WriteString(_authJS)
-		_head = s.String() + "<meta http-equiv=\"refresh\" content=\"60\">" + _lf + "</head>" + _lf
+		// The hive index auto-refreshes into a full reload, but only when the
+		// page is visible and the operator is idle: a <meta http-equiv="refresh">
+		// would also reload while the auth dialog is open (throwing away the
+		// typed password) and while the tab sits in the background.
+		_head = s.String() + _refreshJS + "</head>" + _lf
 		// Audit and config dashboard pages are static per-request renders (no
 		// live polling), so they use a refresh-free head and never auto-reload.
 		_headStatic = s.String() + "</head>" + _lf
