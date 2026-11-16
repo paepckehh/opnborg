@@ -36,7 +36,8 @@ type dashboardStats struct {
 	gitCommits    int
 	gitLastCommit time.Time
 	gitLastMsg    string
-	gitDirty      int // number of uncommitted worktree entries
+	gitDirty      int    // number of uncommitted worktree entries
+	gitStatusErr  string // set when the worktree status could not be read
 	gitError      string
 	// upstream sync
 	upstreamConfigured bool
@@ -196,16 +197,24 @@ func gatherGitRepo(config *OPNCall, d *dashboardStats) {
 			}
 		}
 	}
-	// dirty worktree entry count
-	if wtree, err := repo.Worktree(); err == nil {
-		if status, err := wtree.Status(); err == nil {
-			for _, s := range status {
-				if s.Staging == git.Unmodified && s.Worktree == git.Unmodified {
-					continue
-				}
-				d.gitDirty++
-			}
+	// dirty worktree entry count. A failure here must never render as a clean
+	// worktree: the panel would then claim the store is committed while the
+	// real state is unknown.
+	wtree, err := repo.Worktree()
+	if err != nil {
+		d.gitStatusErr = err.Error()
+		return
+	}
+	status, err := wtree.Status()
+	if err != nil {
+		d.gitStatusErr = err.Error()
+		return
+	}
+	for _, s := range status {
+		if s.Staging == git.Unmodified && s.Worktree == git.Unmodified {
+			continue
 		}
+		d.gitDirty++
 	}
 }
 
@@ -219,10 +228,15 @@ func gatherUpstream(config *OPNCall, d *dashboardStats) {
 	}
 	repo, err := git.PlainOpen(config.Path)
 	if err != nil {
+		// No readable repo means no remote-tracking ref: reporting the zero
+		// value here would render as "diverged: 0 ahead / 0 behind".
+		d.upstreamNever = true
 		return
 	}
 	head, err := repo.Head()
 	if err != nil {
+		// Unborn HEAD (no commits yet) — nothing has ever been pushed.
+		d.upstreamNever = true
 		return
 	}
 	branch := head.Name().Short()
@@ -366,7 +380,9 @@ func getDashboard(config *OPNCall) string {
 			lastC = d.gitLastCommit.UTC().Format(time.RFC3339)
 		}
 		dirtyState := "<span class=\"dash-ok\">clean</span>"
-		if d.gitDirty > 0 {
+		if d.gitStatusErr != "" {
+			dirtyState = "<span class=\"dash-err\">unknown (" + html.EscapeString(d.gitStatusErr) + ")</span>"
+		} else if d.gitDirty > 0 {
 			dirtyState = "<span class=\"dash-warn\">" + strconv.Itoa(d.gitDirty) + " pending</span>"
 		}
 		msg := d.gitLastMsg

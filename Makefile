@@ -18,7 +18,7 @@ update:
 	git pull
 	git pull --force --tags 
 
-deploy-test-nix: update build 
+deploy-prod-nix: update build 
 	sudo -v
 	sudo systemctl stop $(PROJECT).service
 	sudo mv -f ./$(PROJECT) /nix/persist/root/bin 

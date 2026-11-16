@@ -287,12 +287,16 @@ func authCheckPassword(password string) (token string, wait time.Duration, err e
 		auth.fails++
 		auth.lastFail = time.Now()
 		wait = authArmWaitLocked(auth.fails)
+		// Capture the counter for the log line while auth.mu is still held:
+		// reading auth.fails after the unlock would race with a concurrent
+		// attempt incrementing it under the lock.
+		fails := auth.fails
 		auth.mu.Unlock()
 		// The log line is sent AFTER releasing auth.mu: the display channel
 		// has a small buffer drained by a single stdout writer, and sending
 		// under the lock would block every authIsAdmin caller (i.e. every
 		// page render and /auth/state poll) whenever stdout back-pressures.
-		displayChan <- []byte("[AUTH][LOGIN][FAIL] failed attempts=" + strconv.Itoa(auth.fails) + " global lock=" + wait.String())
+		displayChan <- []byte("[AUTH][LOGIN][FAIL] failed attempts=" + strconv.Itoa(fails) + " global lock=" + wait.String())
 		return "", wait, errors.New("invalid password")
 	}
 	// success: reset the fail counter, mint the session

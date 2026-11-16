@@ -254,6 +254,26 @@ func boolJSON(b bool) string {
 // minlength attribute. No network calls, no dictionaries fetched, no
 // external dependencies — everything is computed in the browser from the
 // typed string alone.
+// _copyEnvJS is the clipboard helper for the generated credential page. It is
+// emitted on BOTH generator pages (form and results): the [ Copy ] button that
+// calls copyEnvVars only exists on the results page, which ships no password
+// form, so bundling the helper with _pwQualityJS left it undefined there.
+const _copyEnvJS = `<script>
+function copyEnvVars(btn){
+  var lines=document.querySelectorAll('.auth-env-box-code');
+  var txt='';
+  for(var i=0;i<lines.length;i++){txt+=lines[i].textContent+'\n';}
+  txt=txt.trimEnd();
+  function done(){btn.textContent='\\u2713 Copied';btn.classList.add('copied');setTimeout(function(){btn.textContent='\\u2398 Copy';btn.classList.remove('copied');},2000);}
+  function fail(){btn.textContent='\\u2717 Failed';setTimeout(function(){btn.textContent='\\u2398 Copy';},2000);}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(function(){fallbackCopy(txt,done,fail);});}
+  else{fallbackCopy(txt,done,fail);}
+}
+function fallbackCopy(txt,ok,fail){
+  try{var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();var r=document.execCommand('copy');document.body.removeChild(ta);if(r){ok();}else{fail();}}catch(e){fail();}
+}
+</script>`
+
 const _pwQualityJS = `<script>
 function pwScore(pw){
   if(pw.length===0) return {cls:'pw-empty',label:'enter a password (minimum 5 characters)'};
@@ -298,19 +318,6 @@ function togglePw(id,btn){
   var el=document.getElementById(id);
   if(el.type==='password'){el.type='text';btn.textContent='[ Hide ]';btn.classList.add('pw-visible');}
   else{el.type='password';btn.textContent='[ Show ]';btn.classList.remove('pw-visible');}
-}
-function copyEnvVars(btn){
-  var lines=document.querySelectorAll('.auth-env-box-code');
-  var txt='';
-  for(var i=0;i<lines.length;i++){txt+=lines[i].textContent+'\n';}
-  txt=txt.trimEnd();
-  function done(){btn.textContent='\\u2713 Copied';btn.classList.add('copied');setTimeout(function(){btn.textContent='\\u2398 Copy';btn.classList.remove('copied');},2000);}
-  function fail(){btn.textContent='\\u2717 Failed';setTimeout(function(){btn.textContent='\\u2398 Copy';},2000);}
-  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(function(){fallbackCopy(txt,done,fail);});}
-  else{fallbackCopy(txt,done,fail);}
-}
-function fallbackCopy(txt,ok,fail){
-  try{var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();var r=document.execCommand('copy');document.body.removeChild(ta);if(r){ok();}else{fail();}}catch(e){fail();}
 }
 document.addEventListener('DOMContentLoaded',function(){
   var f=document.getElementById('auth-gen-form');
@@ -402,6 +409,10 @@ func getAuthHashHTML(hashEnv, saltEnv, errText string, armed bool) string {
 		s.WriteString("</form>")
 		s.WriteString(_pwQualityJS)
 	}
+	// The clipboard helper is needed on both generator pages: the [ Copy ]
+	// button only exists on the results page, so it cannot live in the
+	// form-only _pwQualityJS bundle.
+	s.WriteString(_copyEnvJS)
 	s.WriteString("</div>")
 	s.WriteString(_bodyFooter)
 	s.WriteString(_bodyEnd)
@@ -583,6 +594,17 @@ func authResultDialog() string {
 const _authJS = `<script>
 function openAuthDialog(msg){var d=document.getElementById('auth-dialog');if(!d)return;d.hidden=false;var e=document.getElementById('auth-err');if(msg&&e){e.textContent=msg;e.hidden=false;}var p=document.getElementById('auth-password');if(p)p.focus();resumeAuthPoll();}
 function closeAuthDialog(){var d=document.getElementById('auth-dialog');if(d)d.hidden=true;stopAuthPoll();}
+function authCheckStart(){
+ var f=document.getElementById('auth-form');
+ var c=document.getElementById('auth-checking');
+ var s=document.getElementById('auth-submit');
+ var e=document.getElementById('auth-err');
+ if(e)e.hidden=true;
+ if(f)f.hidden=true;
+ if(c)c.hidden=false;
+ if(s)s.disabled=true;
+}
+function authSubmit(){authCheckStart();return true;}
 function showAuthInfoDialog(msg){var d=document.getElementById('auth-info-dialog');if(!d)return;d.hidden=false;var m=document.getElementById('auth-info-msg');if(msg&&m){m.textContent=msg;m.hidden=false;}else if(m){m.hidden=true;}}
 function closeAuthInfoDialog(){var d=document.getElementById('auth-info-dialog');if(d)d.hidden=true;}
 function showAuthResultDialog(msg){var d=document.getElementById('auth-result-dialog');if(!d)return;d.hidden=false;var m=document.getElementById('auth-result-msg');if(m){m.textContent=msg||'The password you entered was not accepted.';m.hidden=false;}}

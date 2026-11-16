@@ -413,14 +413,19 @@ func gitSSHAuth(upstream, keyPath, hostKeyFingerprint string) (*ssh.PublicKeys, 
 }
 
 // normalizeFingerprint reduces a host-key fingerprint to its comparable base64
-// body so both "SHA256:<base64>" and bare "<base64>" inputs match. An empty
-// input yields an empty result.
+// body so both "SHA256:<base64>" and bare "<base64>" inputs match. The prefix is
+// matched case-insensitively (an operator may paste "sha256:..." or
+// "Sha256:..."), which is what the EqualFold comparison in gitSSHAuth asserts.
+// An empty input yields an empty result.
 func normalizeFingerprint(fp string) string {
 	fp = strings.TrimSpace(fp)
 	if fp == "" {
 		return ""
 	}
-	return strings.TrimPrefix(fp, _sshFingerprintPrefix)
+	if len(fp) >= len(_sshFingerprintPrefix) && strings.EqualFold(fp[:len(_sshFingerprintPrefix)], _sshFingerprintPrefix) {
+		return fp[len(_sshFingerprintPrefix):]
+	}
+	return fp
 }
 
 // _sshFingerprintPrefix is the OpenSSH SHA-256 fingerprint prefix used by

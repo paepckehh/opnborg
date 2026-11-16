@@ -131,7 +131,7 @@ const (
     doneHint:document.getElementById('fd-done-hint'),
     countdown:document.getElementById('fd-countdown')
   };
-  let since=0, lineCount=0, srvCount=0, chCount=0, erCount=0, seen=new Set(), seenSrv=new Set(), sawBusy=false, done=false, redirected=false;
+  let since=0, lineCount=0, srvCount=0, chCount=0, erCount=0, seen=new Set(), sawBusy=false, done=false, redirected=false;
   let holdDeadline=0, countdownTimer=null, lastElapsed='00:00';
   const esc=(s)=>s.replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function classify(msg){
@@ -165,14 +165,14 @@ const (
   }
   function setStats(lines){
     for(const m of lines){
-      if(/\[BACKUP\]\[START\]\[SERVER\]|\[BACKUP\]\[SERVER\]\[NO-CHANGE\]|\[BACKUP\]\[OK\]|\[BACKUP\]\[ERROR\]/.test(m.msg)){
-        const mm=/SERVER\] ([^ ]+)/.exec(m.msg);
-        if(mm&&!seenSrv.has(mm[1])){seenSrv.add(mm[1]);srvCount++;}
-      }
+      // servers done: every hive member emits exactly one terminal line per
+      // pass (unchanged, stored, fetch failed, store failed). The per-member
+      // start line is debug-only, so it cannot be the progress signal.
+      if(/\[BACKUP\]\[SERVER\]\[NO-CHANGE\]|\[BACKUP\]\[OK\]\[SUCCESS:XML-STORE-CHECKIN-OF-MODIFIED-XML\]|\[BACKUP\]\[ERROR\]\[FAIL:UNABLE-TO-FETCH-XML\]|\[BACKUP\]\[ERROR\]\[FAIL:XML-STORE-CHECKIN\]/.test(m.msg))srvCount++;
       // changes: an actual store check-in, not every OK/SUCCESS line
-      if(/\[STORE-CHECKIN\]/.test(m.msg))chCount++;
+      if(/SUCCESS:XML-STORE-CHECKIN-OF-MODIFIED-XML|\[UNIFI\]\[BACKUP\]\[SUCCESSFUL\]/.test(m.msg))chCount++;
       // errors: a real tagged failure, not the word "fail" in a host name
-      if(/\[ERROR\]|\[FAIL\]/.test(m.msg))erCount++;
+      if(/\[ERROR\]|\[FAIL/.test(m.msg))erCount++;
     }
     bump(el.lines,lineCount);
     bump(el.servers,srvCount);

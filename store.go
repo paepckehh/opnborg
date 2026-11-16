@@ -107,9 +107,22 @@ func checkIntoStore(config *OPNCall, server, ext string, serverXML []byte, ts ti
 	// archive-name collisions when several distinct payloads are checked in
 	// during the same second (e.g. the initial Unifi autoBackup sync pass
 	// mirroring multiple pre-existing .unf files at once).
-	name := ts.UTC().Format("20060102T150405.000Z") + "-" + server + ext
-	archiveRel := filepath.Join(store, name) // relative to serverRoot
-	archiveAbs := filepath.Join(serverRoot, archiveRel)
+	// The archive name is derived from the payload timestamp, so two distinct
+	// payloads whose timestamps collide in the same millisecond (several .unf
+	// files mirrored from one autoBackup folder with equal mtimes, or a coarse
+	// source filesystem) would resolve to the same name and the atomic rename
+	// below would silently overwrite the first with the second. Walk forward
+	// one millisecond at a time until the name is free so every payload keeps
+	// its own archive entry.
+	var name, archiveRel, archiveAbs string
+	for bump := 0; ; bump++ {
+		name = ts.UTC().Add(time.Duration(bump)*time.Millisecond).Format("20060102T150405.000Z") + "-" + server + ext
+		archiveRel = filepath.Join(store, name) // relative to serverRoot
+		archiveAbs = filepath.Join(serverRoot, archiveRel)
+		if _, statErr := os.Lstat(archiveAbs); statErr != nil {
+			break
+		}
+	}
 	if err := writeAtomic(fullPath, archiveAbs, serverXML, 0660); err != nil {
 		logBackupErr("FAIL:UNABLE-TO-CREATE-ARCHIVE-FILE", server)
 		return err

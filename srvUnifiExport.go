@@ -37,7 +37,7 @@ func srvUnifiExport(config *OPNCall) {
 		sum := sha256.Sum256(data)
 
 		// fetch and check unifi file into storage
-		if err = checkIntoStore(config, _uniEx, config.Unifi.Export.Format, data, time.Now(), sum); err != nil {
+		if err = unifiExportCheckIn(config, data, sum); err != nil {
 			displayChan <- []byte("[UNIFI][EXPORT][FAIL:DATA-STORE-CHECKIN] " + err.Error())
 		}
 
@@ -47,4 +47,18 @@ func srvUnifiExport(config *OPNCall) {
 		// wait for next round trigger
 		<-updateUnifiExport
 	}
+}
+
+// unifiExportCheckIn stores a freshly exported inventory file and flags the git
+// worktree dirty so the main loop commits it. The dirty flag is what makes a
+// store WITHOUT an upstream configured commit the refreshed export at all: the
+// main loop only runs the git pass when something was checked in (or an
+// upstream is configured), and every sibling check-in path
+// (srvUnifiBackup / srvUnifiWatch / actionOPN) sets it for the same reason.
+func unifiExportCheckIn(config *OPNCall, data []byte, sum [32]byte) error {
+	if err := checkIntoStore(config, _uniEx, config.Unifi.Export.Format, data, time.Now(), sum); err != nil {
+		return err
+	}
+	config.dirty.Store(true)
+	return nil
 }

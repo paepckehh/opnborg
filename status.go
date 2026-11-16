@@ -41,10 +41,16 @@ func setOPNStatus(config *OPNCall, server, tag, notice string, id int, ts time.T
 	archive := filepath.Join(_archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))
 	if ok {
 		state := _ok
+		// noticeBox surfaces the reason an otherwise successful pass was
+		// degraded (e.g. a package install or the remote-syslog client
+		// configuration failed). The status SVGs carry no placeholder text,
+		// so the reason has to be rendered as its own meta box; the previous
+		// strings.ReplaceAll(state, "DEGRADED", ...) silently dropped it.
+		noticeBox := ""
 		if degraded {
 			state = _degraded
 			if notice != "" {
-				state = strings.ReplaceAll(state, "DEGRADED", html.EscapeString(notice))
+				noticeBox = "<div class=\"meta-box meta-err\"><span class=\"meta-label\">Error</span><span class=\"meta-value\">" + html.EscapeString(notice) + "</span></div>"
 			}
 		}
 		seen := "<div class=\"meta-box meta-last-seen\"><span class=\"meta-label\">Last Seen</span><span class=\"meta-value\">" + ts.Format(time.RFC3339) + "</span></div>"
@@ -59,7 +65,7 @@ func setOPNStatus(config *OPNCall, server, tag, notice string, id int, ts time.T
 		if tag != "" {
 			tagBox = "<div class=\"meta-box meta-tag\"><span class=\"meta-label\">Tag</span><span class=\"meta-value\">" + html.EscapeString(tag) + "</span></div>"
 		}
-		status := "<div class=\"member-status\">" + state + "</div><div class=\"member-main\"><span class=\"member-links member-links-ui\">" + linkUI + linkVS + "</span>" + links + "</div>" + seen + tagBox
+		status := "<div class=\"member-status\">" + state + "</div><div class=\"member-main\"><span class=\"member-links member-links-ui\">" + linkUI + linkVS + "</span>" + links + "</div>" + seen + tagBox + noticeBox
 		hiveMutex.Lock()
 		hive[id] = status
 		hiveMutex.Unlock()
@@ -91,10 +97,14 @@ func setUnifiStatus(config *OPNCall, server, tag, notice string, ts time.Time, r
 		linkCurrent := renderDownloadButton("/files/"+html.EscapeString(server)+"/current.unf", "[current.unf]")
 		linkArchive := renderDownloadButton("/files/"+html.EscapeString(server)+"/"+archive, "[archive]")
 		links := "<span class=\"member-links member-links-backup\">" + linkCurrent + linkArchive + "</span>"
+		noticeBox := ""
 		if !backup {
 			state = _degraded
+			// The degraded SVG carries no placeholder text, so the failure
+			// reason has to be rendered as its own meta box (the previous
+			// strings.ReplaceAll(state, "DEGRADED", ...) dropped it).
 			if notice != "" {
-				state = strings.ReplaceAll(state, "DEGRADED", html.EscapeString(notice))
+				noticeBox = "<div class=\"meta-box meta-err\"><span class=\"meta-label\">Error</span><span class=\"meta-value\">" + html.EscapeString(notice) + "</span></div>"
 			}
 		}
 		export := ""
@@ -108,7 +118,7 @@ func setUnifiStatus(config *OPNCall, server, tag, notice string, ts time.Time, r
 		if tag != "" {
 			tagBox = "<div class=\"meta-box meta-tag\"><span class=\"meta-label\">Tag</span><span class=\"meta-value\">" + html.EscapeString(tag) + "</span></div>"
 		}
-		unifiStatus = "<div class=\"member-status\">" + state + "</div><div class=\"member-main\"><span class=\"member-links member-links-ui\">" + linkUI + "</span>" + links + export + "</div>" + seen + tagBox
+		unifiStatus = "<div class=\"member-status\">" + state + "</div><div class=\"member-main\"><span class=\"member-links member-links-ui\">" + linkUI + "</span>" + links + export + "</div>" + seen + tagBox + noticeBox
 		return
 	}
 	// clean status: strip any state svg, drop the now-empty status wrapper, and

@@ -34,8 +34,9 @@ const (
 	// low-RAM client hundreds of megabytes of markup. Commits past the budget
 	// render a short "open in git" note instead of the diff body.
 	_auditPageDiffBudget = 4 << 20
-	// _auditDiffCap bounds the rendered diff payload per single commit so a
-	// full-config XML rotation does not blow up the page payload. The diff is
+	// _auditDiffCap bounds the raw diff payload per single commit so a
+	// full-config XML rotation does not blow up the page payload. The rendered
+	// size is bounded separately by _auditPageDiffBudget. The diff is
 	// truncated with a visible marker when it overflows.
 	_auditDiffCap = 512 * 1024
 )
@@ -1067,15 +1068,10 @@ func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) str
 			s.WriteString(humanBytes(int64(_auditPageDiffBudget)))
 			s.WriteString(" reached) &#8212; open the commit in git for the full diff</span></div>")
 		} else {
-			// Highlighting expands every line by a span wrapper and XML
-			// escaping, so budget the *rendered* bytes and hand the highlighter
-			// at most budget/6 raw bytes (the maximum expansion factor).
-			raw := c.diff
-			clipped := false
-			if allowance := budget / 6; len(raw) > allowance {
-				raw = truncateUTF8(raw, allowance)
-				clipped = true
-			}
+			// Highlighting wraps every line in a span and escapes the content,
+			// so the rendered size is not proportional to the raw size and a
+			// fixed multiplier cannot bound the page. Render line by line and
+			// stop at the remaining budget instead.
 			s.WriteString("<details class=\"audit-diff\"><summary class=\"audit-diff-head\">unified diff")
 			if c.truncated {
 				s.WriteString(" <span class=\"dash-warn\">[truncated at ")
@@ -1083,7 +1079,7 @@ func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) str
 				s.WriteString("]</span>")
 			}
 			s.WriteString("</summary><pre class=\"audit-diff-body\"><code>")
-			body := highlightDiff(raw)
+			body, clipped := highlightDiffBudgeted(c.diff, budget)
 			if clipped {
 				body += "\n<span class=\"dash-warn\">... diff truncated to keep this page light ...</span>"
 			}
@@ -1117,6 +1113,40 @@ func highlightDiff(text string) string {
 		b.WriteString(highlightDiffLine(line))
 	}
 	return b.String()
+}
+
+// highlightDiffBudgeted renders as much of a unified diff as fits into budget
+// rendered bytes and reports whether the tail was dropped. Every line is
+// rendered as a complete span, so the cut lands on a line boundary and the
+// output is always well-formed HTML. Highlighting wraps each line in a span and
+// escapes its content, so the rendered size can be up to ~15x the raw size for
+// very short lines: budgeting raw bytes with a fixed multiplier (the previous
+// approach) could overshoot the page budget by 2-3x. This function bounds the
+// rendered output exactly, at the cost of a single extra pass.
+func highlightDiffBudgeted(text string, budget int) (string, bool) {
+	if text == "" {
+		return "", false
+	}
+	if budget <= 0 {
+		return "", true
+	}
+	lines := strings.Split(text, "\n")
+	var b strings.Builder
+	if len(text) < budget {
+		b.Grow(len(text))
+	} else {
+		b.Grow(budget)
+	}
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(highlightDiffLine(line))
+		if b.Len() >= budget {
+			return b.String(), i < len(lines)-1
+		}
+	}
+	return b.String(), false
 }
 
 // highlightDiffLine renders a single diff line with the appropriate diff line

@@ -26,6 +26,11 @@ func writeTransportCompressedPage(page string, r http.ResponseWriter, q *http.Re
 	p := []byte(page)
 	var err error
 	if tryCompress && len(page) > _compressMTU {
+		// The representation depends on Accept-Encoding, so every response
+		// that could be compressed must advertise that in Vary. Without it a
+		// shared cache is free to replay a gzip body to a client that never
+		// asked for one.
+		r.Header().Set("Vary", "Accept-Encoding")
 		accept := strings.Join(q.Header["Accept-Encoding"], " ")
 		switch {
 		case strings.Contains(accept, "gzip"):

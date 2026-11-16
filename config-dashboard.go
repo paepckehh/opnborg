@@ -275,7 +275,7 @@ func renderUnifiPanel(c *OPNCall) string {
 	if c.Unifi.Export.Enable {
 		writeDashRow(&s, "Export Format", html.EscapeString(c.Unifi.Export.Format))
 		if c.Unifi.Export.URI != nil {
-			writeDashRow(&s, "MongoDB URI", html.EscapeString(c.Unifi.Export.URI.String()))
+			writeDashRow(&s, "MongoDB URI", html.EscapeString(redactURLCredentials(c.Unifi.Export.URI)))
 		}
 	}
 	writeDashRow(&s, "AutoBackup Watch", boolPill(c.Unifi.Watch.Enable))
@@ -454,6 +454,24 @@ func urlCell(u *url.URL) string {
 	return "<a href=\"" + html.EscapeString(u.String()) + "\" target=\"_blank\">" + html.EscapeString(u.String()) + "</a>"
 }
 
+// redactURLCredentials renders a URL with any embedded userinfo replaced by a
+// placeholder. Connection strings (a MongoDB URI in particular) routinely carry
+// a username/password pair, and the config dashboard is served to
+// unauthenticated monitoring sessions, so the credential part must never be
+// echoed back. A URL without userinfo is returned unchanged so the panel still
+// shows the actual connection target.
+func redactURLCredentials(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.User == nil {
+		return u.String()
+	}
+	redacted := *u
+	redacted.User = url.User("redacted")
+	return redacted.String()
+}
+
 // _rawEnvNames is the fixed list of OPN_* environment variables recognised by
 // opnborg's Setup(). Variables that are NOT in this list but carry the OPN_
 // prefix are surfaced in a separate "unrecognised" subsection so an operator can
@@ -468,9 +486,11 @@ var _rawEnvNames = []string{
 	"OPN_TARGETS",
 	"OPN_NODAEMON",
 	"OPN_DEBUG",
+	"OPN_NOCOLOR",
 	"OPN_GIT_ENABLE",
 	"OPN_GIT_UPSTREAM",
 	"OPN_GIT_SSH_KEY",
+	"OPN_GIT_SSH_HOSTKEY",
 	"OPN_RSYSLOG_ENABLE",
 	"OPN_RSYSLOG_SERVER",
 	"OPN_HTTPD_DISABLE",
@@ -482,6 +502,8 @@ var _rawEnvNames = []string{
 	"OPN_HTTPD_COLOR_BG",
 	"OPN_MASTER",
 	"OPN_SYNC_PKG",
+	"OPN_TLS_MIN_VERSION",
+	"OPN_TLS_MAX_VERSION",
 	"OPN_UNIFI_WEBUI",
 	"OPN_UNIFI_BACKUP_USER",
 	"OPN_UNIFI_BACKUP_SECRET",
@@ -511,9 +533,14 @@ var _rawEnvSecrets = map[string]bool{
 	"OPN_TLSKEYPIN":           true,
 	"OPN_GIT_SSH_KEY":         true,
 	"OPN_UNIFI_BACKUP_SECRET": true,
-	"OPN_HTTPD_CAKEY":         true,
-	"OPN_AUTH_HASH":           true,
-	"OPN_AUTH_SALT":           true,
+	// OPN_UNIFI_MONGODB_URI is a connection string and routinely embeds a
+	// username/password pair (mongodb://user:pass@host:port/db). The config
+	// dashboard is served to unauthenticated monitoring sessions, so the raw
+	// value must never be echoed back.
+	"OPN_UNIFI_MONGODB_URI": true,
+	"OPN_HTTPD_CAKEY":       true,
+	"OPN_AUTH_HASH":         true,
+	"OPN_AUTH_SALT":         true,
 }
 
 // _rawEnvPrefixGroups are OPN_ variable prefixes that define an open family of
@@ -522,6 +549,56 @@ var _rawEnvPrefixGroups = []string{
 	"OPN_TARGETS_",
 	"OPN_TARGETS_DESC_",
 	"OPN_TARGETS_IMGURL_",
+}
+
+// rawEnvRecognised returns the sorted list of OPN_* variable names the config
+// dashboard knows about: the fixed _rawEnvNames set plus every group-scoped
+// variable actually present in live (the <GROUP> suffix space is unbounded, so
+// those are only listed when set). Every variable opnborg's Setup() consumes
+// belongs in _rawEnvNames; anything else is reported by rawEnvUnknown.
+func rawEnvRecognised(live map[string]string) []string {
+	recognised := make([]string, 0, len(_rawEnvNames)+8)
+	recognised = append(recognised, _rawEnvNames...)
+	for name := range live {
+		if !strings.HasPrefix(name, "OPN_") {
+			continue
+		}
+		if groupScopedEnvName(name) {
+			recognised = append(recognised, name)
+		}
+	}
+	sort.Strings(recognised)
+	return recognised
+}
+
+// rawEnvUnknown returns the sorted OPN_* names present in live that opnborg
+// does not consume, so the dashboard can flag likely typos or stale config.
+func rawEnvUnknown(live map[string]string) []string {
+	known := make(map[string]bool, len(_rawEnvNames))
+	for _, name := range _rawEnvNames {
+		known[name] = true
+	}
+	var unknown []string
+	for name := range live {
+		if !strings.HasPrefix(name, "OPN_") || known[name] || groupScopedEnvName(name) {
+			continue
+		}
+		unknown = append(unknown, name)
+	}
+	sort.Strings(unknown)
+	return unknown
+}
+
+// groupScopedEnvName reports whether name belongs to one of the group-scoped
+// OPN_ variable families (OPN_TARGETS_<GROUP> plus its _DESC_ / _IMGURL_
+// variants), whose suffix is a free-form operator-chosen group name.
+func groupScopedEnvName(name string) bool {
+	for _, pfx := range _rawEnvPrefixGroups {
+		if strings.HasPrefix(name, pfx) {
+			return true
+		}
+	}
+	return false
 }
 
 // renderRawEnvSection emits a full-width "Raw Environment" section that lists
@@ -543,36 +620,10 @@ func renderRawEnvSection() string {
 	// Build the recognised list: fixed names plus group-scoped vars present in
 	// the environment. Group-scoped vars are only shown when actually set (the
 	// suffix space is unbounded).
-	recognised := make([]string, 0, len(_rawEnvNames)+8)
-	recognised = append(recognised, _rawEnvNames...)
-	for name := range live {
-		if !strings.HasPrefix(name, "OPN_") {
-			continue
-		}
-		for _, pfx := range _rawEnvPrefixGroups {
-			if strings.HasPrefix(name, pfx) {
-				recognised = append(recognised, name)
-				break
-			}
-		}
-	}
-	sort.Strings(recognised)
+	recognised := rawEnvRecognised(live)
 
 	// Determine which live OPN_ vars were NOT recognised (typos / stale).
-	recognisedSet := make(map[string]bool, len(recognised))
-	for _, n := range recognised {
-		recognisedSet[n] = true
-	}
-	var unknown []string
-	for name := range live {
-		if !strings.HasPrefix(name, "OPN_") {
-			continue
-		}
-		if !recognisedSet[name] {
-			unknown = append(unknown, name)
-		}
-	}
-	sort.Strings(unknown)
+	unknown := rawEnvUnknown(live)
 
 	var s strings.Builder
 	s.WriteString("<div class=\"dashboard\">")

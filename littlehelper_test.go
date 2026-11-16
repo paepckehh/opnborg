@@ -5994,8 +5994,10 @@ func TestRenderAuditDiffPageBudget(t *testing.T) {
 	if !strings.Contains(out, `<pre class="audit-diff-body">`) {
 		t.Errorf("first commit must still carry its diff")
 	}
-	// bounded output: never more than ~budget plus per-commit scaffolding
-	if len(out) > 3*_auditPageDiffBudget {
+	// bounded output: the rendered diff markup must stay inside the page
+	// budget (plus the small per-commit scaffolding), not merely within 3x of
+	// it. Highlighting expands every line, so a raw-byte allowance overshoots.
+	if len(out) > _auditPageDiffBudget+64<<10 {
 		t.Errorf("rendered page grew to %d bytes, budget %d", len(out), _auditPageDiffBudget)
 	}
 }
@@ -10164,5 +10166,452 @@ func TestSetupTLSVersionKnobs(t *testing.T) {
 	withEnv(t, "OPN_TLS_MAX_VERSION", "1.2", true)
 	if _, err = Setup(); err == nil {
 		t.Fatal("OPN_TLS_MIN_VERSION > OPN_TLS_MAX_VERSION must fail Setup")
+	}
+}
+
+// TestNormalizeFingerprintCaseInsensitivePrefix pins the documented
+// case-insensitive handling of the OpenSSH "SHA256:" prefix on
+// OPN_GIT_SSH_HOSTKEY. An operator pasting the fingerprint in lower case (the
+// form ssh-keyscan prints in some toolchains) must still match the upstream
+// host key, otherwise every push fails with a fingerprint mismatch.
+func TestNormalizeFingerprintCaseInsensitivePrefix(t *testing.T) {
+	cases := map[string]string{
+		"sha256:abc":    "abc",
+		"Sha256:AbC==":  "AbC==",
+		"  sha256:abc ": "abc",
+		"sha256:":       "",
+	}
+	for in, want := range cases {
+		if got := normalizeFingerprint(in); got != want {
+			t.Errorf("normalizeFingerprint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestConfigDashboardNeverEchoesMongoDBURICredentials guards the config
+// dashboard's secret hygiene. OPN_UNIFI_MONGODB_URI is a connection string and
+// may embed a username/password pair, while /config is served to
+// unauthenticated monitoring sessions, so the credential part must never be
+// rendered verbatim in either the parsed Unifi panel or the raw environment
+// section.
+func TestConfigDashboardNeverEchoesMongoDBURICredentials(t *testing.T) {
+	const password = "s3cr3t-mongo-pass"
+	uri := "mongodb://backup:" + password + "@127.0.0.1:27117/unifi"
+
+	if got := renderRawEnvValue("OPN_UNIFI_MONGODB_URI", uri); strings.Contains(got, password) {
+		t.Errorf("raw environment section leaked the MongoDB password: %q", got)
+	}
+
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse URI: %v", err)
+	}
+	cfg := &OPNCall{}
+	cfg.Unifi.Export.Enable = true
+	cfg.Unifi.Export.URI = parsed
+	if got := renderUnifiPanel(cfg); strings.Contains(got, password) {
+		t.Errorf("Unifi panel leaked the MongoDB password: %q", got)
+	}
+	// A credential-free URI stays readable so the panel remains useful.
+	plain, err := url.Parse("mongodb://127.0.0.1:27117")
+	if err != nil {
+		t.Fatalf("parse URI: %v", err)
+	}
+	cfg.Unifi.Export.URI = plain
+	if got := renderUnifiPanel(cfg); !strings.Contains(got, "mongodb://127.0.0.1:27117") {
+		t.Errorf("Unifi panel must still show a credential-free URI: %q", got)
+	}
+}
+
+// TestRawEnvRecognisesEverySupportedVar guards the config dashboard's raw
+// environment section: every OPN_* variable opnborg actually consumes must be
+// listed as recognised, otherwise the operator is told a supported setting is
+// "likely a typo or stale config".
+func TestRawEnvRecognisesEverySupportedVar(t *testing.T) {
+	supported := map[string]string{
+		"OPN_TLS_MIN_VERSION": "1.2",
+		"OPN_TLS_MAX_VERSION": "1.3",
+		"OPN_GIT_SSH_HOSTKEY": "SHA256:abc",
+		"OPN_NOCOLOR":         "1",
+	}
+	if unknown := rawEnvUnknown(supported); len(unknown) != 0 {
+		t.Errorf("supported env vars reported as unrecognised: %v", unknown)
+	}
+	recognised := rawEnvRecognised(supported)
+	set := make(map[string]bool, len(recognised))
+	for _, name := range recognised {
+		set[name] = true
+	}
+	for name := range supported {
+		if !set[name] {
+			t.Errorf("supported env var %q missing from the recognised list", name)
+		}
+	}
+	// A genuinely unknown OPN_* var is still surfaced so typos stay visible.
+	if unknown := rawEnvUnknown(map[string]string{"OPN_TYPOED_SETTING": "x"}); len(unknown) != 1 || unknown[0] != "OPN_TYPOED_SETTING" {
+		t.Errorf("typoed OPN_* var must be reported as unrecognised, got %v", unknown)
+	}
+	// Group-scoped vars are recognised through their prefix family.
+	if unknown := rawEnvUnknown(map[string]string{"OPN_TARGETS_EDGE": "opn01.lan"}); len(unknown) != 0 {
+		t.Errorf("group-scoped target var must be recognised, got %v", unknown)
+	}
+}
+
+// TestWriteTransportCompressedPageVaryHeader pins the Vary advertisement: a
+// response whose representation depends on Accept-Encoding must never be
+// replayed from a shared cache to a client that did not ask for the encoded
+// form.
+func TestWriteTransportCompressedPageVaryHeader(t *testing.T) {
+	ensureDisplayDrained(t)
+	for _, tc := range []struct {
+		name  string
+		page  string
+		enc   string
+		allow bool
+	}{
+		{"gzip", strings.Repeat("v", _compressMTU+1), "gzip", true},
+		{"identity-fallback", strings.Repeat("v", _compressMTU+1), "br", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &http.Request{Header: http.Header{"Accept-Encoding": []string{tc.enc}}}
+			rr := httptestOK(t)
+			writeTransportCompressedPage(tc.page, rr, q, tc.allow)
+			if got := rr.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+				t.Errorf("Vary = %q, want it to advertise Accept-Encoding", got)
+			}
+		})
+	}
+}
+
+// TestSetOPNStatusDegradedRendersNotice guards the degraded-but-successful
+// tile: the status SVGs carry no placeholder text, so the failure reason (e.g.
+// a failed package sync or remote-syslog client configuration) must be
+// rendered as its own meta box instead of being silently dropped.
+func TestSetOPNStatusDegradedRendersNotice(t *testing.T) {
+	ensureDisplayDrained(t)
+	hiveMutex.Lock()
+	saved := hive
+	hive = []string{"<div class=\"member-status\">" + _na + "</div><div class=\"member-main\"></div>"}
+	hiveMutex.Unlock()
+	t.Cleanup(func() {
+		hiveMutex.Lock()
+		hive = saved
+		hiveMutex.Unlock()
+	})
+
+	const notice = "[RSYSLOG][CLIENT-CONF][FAIL]host -> have: x need: y"
+	// 127.0.0.1:1 refuses the firmware-version probe immediately, so the
+	// test never waits on DNS or a network timeout.
+	setOPNStatus(&OPNCall{}, "127.0.0.1:1", "", notice, 0, time.Now(), true, true)
+
+	hiveMutex.Lock()
+	got := hive[0]
+	hiveMutex.Unlock()
+	if !strings.Contains(got, _degraded) {
+		t.Error("degraded tile must carry the degraded status SVG")
+	}
+	if !strings.Contains(got, html.EscapeString(notice)) {
+		t.Errorf("degraded tile dropped the failure reason: %q", got)
+	}
+}
+
+// TestSetUnifiStatusDegradedRendersNotice is the Unifi counterpart: a
+// responsive controller whose backup failed must surface the reason instead of
+// only switching the tile to the degraded icon.
+func TestSetUnifiStatusDegradedRendersNotice(t *testing.T) {
+	ensureDisplayDrained(t)
+	unifiMutex.Lock()
+	saved := unifiStatus
+	unifiStatus = ""
+	unifiMutex.Unlock()
+	t.Cleanup(func() {
+		unifiMutex.Lock()
+		unifiStatus = saved
+		unifiMutex.Unlock()
+	})
+
+	const notice = "[UNIFI][BACKUP][ERROR][CONFIG-DOWNLOAD-FAIL] boom"
+	webUI, err := url.Parse("https://unifi.lan:8443")
+	if err != nil {
+		t.Fatalf("parse unifi webui: %v", err)
+	}
+	cfg := &OPNCall{}
+	cfg.Unifi.WebUI = webUI
+	setUnifiStatus(cfg, "unifi.lan", "", notice, time.Now(), true, false)
+
+	unifiMutex.Lock()
+	got := unifiStatus
+	unifiMutex.Unlock()
+	if !strings.Contains(got, _degraded) {
+		t.Error("degraded unifi tile must carry the degraded status SVG")
+	}
+	if !strings.Contains(got, html.EscapeString(notice)) {
+		t.Errorf("degraded unifi tile dropped the failure reason: %q", got)
+	}
+}
+
+// TestProgressDashboardStatsContract guards the forced-backup dashboard's
+// client-side counters against drifting away from the log lines the daemon
+// actually emits. The per-member start line is debug-only, so server progress
+// must be derived from the terminal per-member lines; a "change" is only an
+// actual store check-in; and "[FAIL:...]" must count as an error.
+func TestProgressDashboardStatsContract(t *testing.T) {
+	for _, want := range []string{
+		"function setStats(lines)",
+		`\[BACKUP\]\[SERVER\]\[NO-CHANGE\]`,
+		`\[BACKUP\]\[OK\]\[SUCCESS:XML-STORE-CHECKIN-OF-MODIFIED-XML\]`,
+		`\[BACKUP\]\[ERROR\]\[FAIL:UNABLE-TO-FETCH-XML\]`,
+		`\[BACKUP\]\[ERROR\]\[FAIL:XML-STORE-CHECKIN\]`,
+		`SUCCESS:XML-STORE-CHECKIN-OF-MODIFIED-XML`,
+		`\[ERROR\]|\[FAIL`,
+	} {
+		if !strings.Contains(_forceDashboard, want) {
+			t.Errorf("progress dashboard script is missing %q", want)
+		}
+	}
+	if strings.Contains(_forceDashboard, `\[STORE-CHECKIN\]`) {
+		t.Error(`progress dashboard still counts the non-existent "[STORE-CHECKIN]" marker`)
+	}
+	if strings.Contains(_forceDashboard, `\[BACKUP\]\[START\]\[SERVER\]`) {
+		t.Error("progress dashboard must not count the debug-only per-member start line")
+	}
+}
+
+// TestAuthJSDefinesLoginHelpers guards the login dialog's inline handlers: the
+// form calls authSubmit()/authCheckStart() on submit, so both must exist or the
+// "verifying password" clock never appears and the submit button is never
+// disabled while the Argon2id derivation runs.
+func TestAuthJSDefinesLoginHelpers(t *testing.T) {
+	for _, want := range []string{
+		"function authCheckStart(",
+		"function authSubmit(",
+		"document.getElementById('auth-checking')",
+		"document.getElementById('auth-submit')",
+	} {
+		if !strings.Contains(_authJS, want) {
+			t.Errorf("auth JS is missing %q", want)
+		}
+	}
+	// Every handler referenced from the rendered markup must be defined in the
+	// same script bundle.
+	for _, ref := range []string{"authSubmit", "authCheckStart", "openAuthDialog", "closeAuthDialog", "showAuthInfoDialog", "closeAuthInfoDialog", "showAuthResultDialog", "closeAuthResultDialog"} {
+		if !strings.Contains(_authJS, "function "+ref+"(") {
+			t.Errorf("handler %s() is referenced but not defined", ref)
+		}
+	}
+}
+
+// TestCheckIntoStoreArchiveNameCollision guards against silent archive loss:
+// two distinct payloads whose timestamps fall in the same millisecond must each
+// get their own archive entry instead of the second rename overwriting the
+// first (several .unf files mirrored from one autoBackup folder with equal
+// mtimes hit exactly this).
+func TestCheckIntoStoreArchiveNameCollision(t *testing.T) {
+	ensureDisplayDrained(t)
+	cfg := &OPNCall{Path: t.TempDir()}
+	ts := time.Now().UTC()
+
+	payloads := [][]byte{
+		[]byte("first payload"),
+		[]byte("second payload"),
+		[]byte("third payload"),
+	}
+	for _, p := range payloads {
+		if err := checkIntoStore(cfg, "unifi-autobackup", "unf", p, ts, sha256.Sum256(p)); err != nil {
+			t.Fatalf("checkIntoStore: %v", err)
+		}
+	}
+
+	year, month, _ := ts.Date()
+	dir := filepath.Join(cfg.Path, "unifi-autobackup", _archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read archive dir: %v", err)
+	}
+	if len(entries) != len(payloads) {
+		t.Fatalf("archive holds %d entries, want %d (collisions overwrote payloads)", len(entries), len(payloads))
+	}
+	// every payload is still on disk under its own name
+	found := 0
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		for _, p := range payloads {
+			if bytes.Equal(data, p) {
+				found++
+			}
+		}
+	}
+	if found != len(payloads) {
+		t.Errorf("recovered %d/%d payloads from the archive", found, len(payloads))
+	}
+}
+
+// TestHighlightDiffBudgetedBoundsRenderedSize pins the audit page budget: the
+// highlighter must stop at the rendered-byte budget even for a diff made of
+// minimal lines, which expand ~10-15x once every line is wrapped in a span and
+// escaped (the old fixed budget/6 raw-byte allowance overshot the page budget
+// by 2-3x on exactly that input).
+func TestHighlightDiffBudgetedBoundsRenderedSize(t *testing.T) {
+	const budget = 8 << 10
+	diff := strings.Repeat("+x\n-x\n \n", 4000) // ~16 KiB raw, very short lines
+	got, clipped := highlightDiffBudgeted(diff, budget)
+	if !clipped {
+		t.Fatal("expected the rendered diff to be clipped to the budget")
+	}
+	// one full line may exceed the budget, so allow a single rendered line.
+	if len(got) > budget+256 {
+		t.Errorf("rendered diff is %d bytes, budget %d", len(got), budget)
+	}
+	// sanity: the output is still well-formed per-line markup.
+	if strings.Count(got, "<span class=\"") != strings.Count(got, "</span>") {
+		t.Error("rendered diff has unbalanced span tags")
+	}
+
+	// A diff that fits is rendered completely and not flagged as clipped.
+	small := "+one\n-two\n"
+	body, clipped := highlightDiffBudgeted(small, budget)
+	if clipped {
+		t.Error("small diff must not be clipped")
+	}
+	if body != highlightDiff(small) {
+		t.Errorf("small diff rendering changed: %q vs %q", body, highlightDiff(small))
+	}
+
+	// An exhausted budget renders nothing and reports the clip.
+	if body, clipped := highlightDiffBudgeted(small, 0); body != "" || !clipped {
+		t.Errorf("exhausted budget = (%q, %v), want (\"\", true)", body, clipped)
+	}
+}
+
+// TestGatherUpstreamNeverPushedOnUnbornHead guards the dashboard's upstream
+// panel against claiming "diverged: 0 ahead / 0 behind" for a brand-new store
+// repository: with no commits there is no remote-tracking ref, so the honest
+// state is "never pushed".
+func TestGatherUpstreamNeverPushedOnUnbornHead(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := git.PlainInit(dir, false); err != nil {
+		t.Fatalf("init repo: %v", err)
+	}
+	cfg := &OPNCall{Path: dir}
+	cfg.Git.Enable = true
+	cfg.Git.Upstream = "git@example.invalid:store.git"
+
+	d := dashboardStats{upstreamConfigured: true}
+	gatherUpstream(cfg, &d)
+	if !d.upstreamNever {
+		t.Error("unborn HEAD must report upstreamNever instead of a zero-value divergence")
+	}
+	out := getDashboard(cfg)
+	if !strings.Contains(out, "never pushed") {
+		t.Error("dashboard must render the never-pushed state for an unborn HEAD")
+	}
+	if strings.Contains(out, "diverged:") {
+		t.Error("dashboard must not render a divergence for a repo with no commits")
+	}
+}
+
+// TestGatherGitRepoStatusErrorIsNotClean guards against rendering an unreadable
+// worktree status as a clean one: the panel must say "unknown", never "clean".
+func TestGatherGitRepoStatusErrorIsNotClean(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatalf("init repo: %v", err)
+	}
+	wtree, err := repo.Worktree()
+	if err != nil {
+		t.Fatalf("worktree: %v", err)
+	}
+	// Seed one commit so HEAD exists and the status path is reached.
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := wtree.Add("f.txt"); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if _, err := wtree.Commit("seed", &git.CommitOptions{Author: &gitobject.Signature{Name: "t", Email: "t@example", When: time.Now()}}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	// A corrupt index makes Worktree().Status() fail.
+	indexPath := filepath.Join(dir, ".git", "index")
+	if err := os.WriteFile(indexPath, []byte("garbage"), 0o600); err != nil {
+		t.Fatalf("corrupt index: %v", err)
+	}
+	cfg := &OPNCall{Path: dir}
+	cfg.Git.Enable = true
+	d := dashboardStats{gitEnabled: true}
+	gatherGitRepo(cfg, &d)
+	if d.gitStatusErr == "" {
+		t.Skip("go-git tolerated the corrupt index on this version")
+	}
+	if d.gitDirty != 0 {
+		t.Logf("dirty=%d alongside status error", d.gitDirty)
+	}
+	out := getDashboard(cfg)
+	if strings.Contains(out, ">clean<") {
+		t.Error("dashboard must not render an unreadable worktree status as clean")
+	}
+	if !strings.Contains(out, "unknown") {
+		t.Errorf("dashboard must surface the unreadable status as unknown: %q", out)
+	}
+}
+
+// TestUnifiExportCheckInMarksStoreDirty guards the commit pipeline for the
+// Unifi inventory export: a successful store check-in must flag the git
+// worktree dirty, otherwise the refreshed export is never committed on a store
+// without an upstream configured (every other check-in path sets the flag).
+func TestUnifiExportCheckInMarksStoreDirty(t *testing.T) {
+	ensureDisplayDrained(t)
+	cfg := &OPNCall{Path: t.TempDir()}
+	cfg.Unifi.Export.Format = "csv"
+	data := []byte("hostname,model,serial\nopn01,OPN,123\n")
+
+	if err := unifiExportCheckIn(cfg, data, sha256.Sum256(data)); err != nil {
+		t.Fatalf("unifiExportCheckIn: %v", err)
+	}
+	if !cfg.dirty.Load() {
+		t.Error("a successful export check-in must flag the worktree dirty")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Path, _uniEx, "current.csv")); err != nil {
+		t.Errorf("current.csv missing after check-in: %v", err)
+	}
+
+	// A failed check-in must leave the flag untouched: committing a store
+	// whose write failed would report a stale inventory as current.
+	broken := &OPNCall{Path: filepath.Join(t.TempDir(), "not-a-dir")}
+	if err := os.WriteFile(broken.Path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("seed blocking file: %v", err)
+	}
+	if err := unifiExportCheckIn(broken, data, sha256.Sum256(data)); err == nil {
+		t.Fatal("check-in must fail when the store path is a regular file")
+	}
+	if broken.dirty.Load() {
+		t.Error("a failed check-in must not flag the worktree dirty")
+	}
+}
+
+// TestAuthHashResultsPageDefinesCopyHelper guards the credential generator's
+// results page: the [ Copy ] button calls copyEnvVars, so the helper must be
+// emitted on the page that actually renders that button (the results page
+// carries no password form, which is where it used to be bundled).
+func TestAuthHashResultsPageDefinesCopyHelper(t *testing.T) {
+	page := getAuthHashHTML("HASHVALUE", "SaltValue", "", false)
+	if !strings.Contains(page, "onclick=\"copyEnvVars(this)\"") {
+		t.Fatalf("results page must render the copy button")
+	}
+	if !strings.Contains(page, "function copyEnvVars(") {
+		t.Error("results page references copyEnvVars but does not define it")
+	}
+	if !strings.Contains(page, "function fallbackCopy(") {
+		t.Error("results page must define the clipboard fallback helper")
+	}
+	// The password form still needs its quality checker.
+	form := getAuthHashHTML("", "", "", false)
+	if !strings.Contains(form, "function pwScore(") {
+		t.Error("form page must keep the password quality checker")
 	}
 }
