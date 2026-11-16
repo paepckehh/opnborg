@@ -14,3 +14,5 @@ approval.db-wal
 approval.db-shm
 Logs/
 .archive/
+'/
+"'"
