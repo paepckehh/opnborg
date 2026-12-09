@@ -204,7 +204,9 @@ func renderAuditPage(config *OPNCall, rangeSlug string, q *http.Request) string 
 	s.WriteString(strconv.Itoa(len(commits)))
 	s.WriteString(" commits).</p>")
 	if truncated {
-		s.WriteString("<p class=\"cfg-intro\"><span class=\"dash-warn\">Listing stops at " + strconv.Itoa(_auditCap) + " commits; older commits in this window are not shown and are not part of the summary above. Narrow the window to review them.</span></p>")
+		s.WriteString("<p class=\"cfg-intro\"><span class=\"dash-warn\">Listing stops at ")
+		s.WriteString(strconv.Itoa(_auditCap))
+		s.WriteString(" commits; older commits in this window are not shown and are not part of the summary above. Narrow the window to review them.</span></p>")
 	}
 	if len(commits) == 0 {
 		s.WriteString("<div class=\"audit-empty\"><span class=\"dash-muted\">no commits in the selected window</span></div>")

@@ -5142,6 +5142,69 @@ func TestGenerateCommitMessageUsesOllamaOnXML(t *testing.T) {
 	}
 }
 
+// TestOllamaGenerateDrainsNon200Body guards the keep-alive hygiene of the
+// model-backend call sites: a non-200 answer must drain its body (bounded by
+// _drainLimitBytes) before Close, so the default transport can reuse the
+// connection instead of tearing it down after every failing call. Without the
+// drain each probe forces a fresh TCP+TLS handshake, which the config dashboard
+// would then re-pay on every render against a failing backend.
+func TestOllamaGenerateDrainsNon200Body(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	var mu sync.Mutex
+	seen := make(map[string]bool)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.RemoteAddr] = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("gateway error: model not loaded"))
+	}))
+	t.Cleanup(srv.Close)
+
+	config := &OPNCall{Path: t.TempDir(), Email: "test@opnborg"}
+	config.Ollama.Enable = true
+	config.Ollama.URL = srv.URL
+	config.Ollama.Model = "llama3"
+
+	for range 2 {
+		if _, err := ollamaGenerate(config, "summarise this diff"); err == nil {
+			t.Fatal("expected an error from the 500 backend")
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Errorf("non-200 answers must drain the body so the keep-alive connection is reused: saw %d distinct remote addrs %v", len(seen), seen)
+	}
+}
+
+// TestDrainResponseBounded pins the drain bound itself: a hostile or wedged
+// backend must not be able to hand opnborg an arbitrarily large error body on
+// the health-check path (which fires on every /config dashboard render).
+func TestDrainResponseBounded(t *testing.T) {
+	var read int64
+	body := io.NopCloser(&countingReader{n: &read})
+	drainResponse(&http.Response{Body: body})
+	if read > _drainLimitBytes {
+		t.Errorf("drainResponse read %d bytes, want <= %d", read, _drainLimitBytes)
+	}
+}
+
+// countingReader counts the bytes handed to it by Read.
+type countingReader struct{ n *int64 }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	if r.n != nil {
+		*r.n += int64(len(p))
+	}
+	return len(p), nil
+}
+
 // TestGenerateCommitMessageFallsBackOnOllamaError verifies that when the
 // Ollama endpoint is unreachable the default commit message is used so the
 // backup is never left uncommitted.
@@ -8247,6 +8310,39 @@ func TestAuthLoginSuccessAndSession(t *testing.T) {
 	}
 }
 
+// TestAuthCheckPasswordRefusesInvalidCredentialState guards the loud failure
+// path of the auth state machine: when the armed hash cannot be decoded into a
+// reference key (a corrupt or hand-edited OPN_AUTH_HASH), authCheckPassword
+// must refuse with an explicit credential-state error instead of silently
+// comparing against a nil reference key, which would fail every login while
+// looking exactly like a wrong password and climb the doubling lockout.
+func TestAuthCheckPasswordRefusesInvalidCredentialState(t *testing.T) {
+	resetAuthState(t)
+
+	auth.mu.Lock()
+	auth.enabled = true
+	auth.hash = "@@not-valid-base64@@"
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	auth.salt = salt
+	auth.refHash = nil
+	auth.mu.Unlock()
+
+	_, _, err := authCheckPassword("correct horse battery staple")
+	if err == nil || !strings.Contains(err.Error(), "credential state invalid") {
+		t.Fatalf("expected an explicit credential-state error, got %v", err)
+	}
+
+	auth.mu.Lock()
+	defer auth.mu.Unlock()
+	if auth.fails != 0 {
+		t.Errorf("corrupt credential state must not count as a failed login: fails=%d", auth.fails)
+	}
+	if !auth.lockUntil.IsZero() {
+		t.Errorf("corrupt credential state must not arm the lockout: %v", auth.lockUntil)
+	}
+}
+
 func TestAuthLoginFailLockoutDoubling(t *testing.T) {
 	resetAuthState(t)
 	armTestAuth(t, "the-real-password")
@@ -10358,6 +10454,32 @@ func TestGetRequestClosesConnection(t *testing.T) {
 	}
 	if req.Method != http.MethodGet {
 		t.Fatalf("request method = %q, want GET", req.Method)
+	}
+}
+
+// TestInstallPKGRequestClosesConnection guards the no-pooling policy for the
+// plugin-install POST: every other OPNsense API fetch carries Connection: close
+// via getRequest, and installPKG must not be the one route that strands an
+// idle TLS connection plus its transport readLoop goroutine per install.
+func TestInstallPKGRequestClosesConnection(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	var gotClose bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotClose = r.Close
+		// definitive 4xx: installPKG returns the error before the
+		// post-install sleep, so the test stays fast
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	server := strings.TrimPrefix(srv.URL, "https://")
+	config := &OPNCall{Path: t.TempDir(), Email: "test@opnborg", Key: "key", Secret: "secret"}
+	if err := installPKG(config, server, "os-firewall"); err == nil {
+		t.Fatal("expected an error from the 404 backend")
+	}
+	if !gotClose {
+		t.Error("installPKG requests must carry Connection: close so the transport never pools an OPNsense API stream")
 	}
 }
 

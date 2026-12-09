@@ -33,9 +33,6 @@ func srv(config *OPNCall) error {
 	var err error
 	var servers []string
 
-	// spin up Log/Display Engine
-	display.Add(1)
-
 	// spin up internal log / display engine
 	go startLog(config)
 

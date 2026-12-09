@@ -66,6 +66,15 @@ const (
 	// sibling rules, aliases, interface names) so it can describe not just what
 	// changed but where in the configuration tree the change lives.
 	_ollamaDiffContext = 8
+	// _drainLimitBytes caps how many bytes of a non-200 response body are
+	// discarded before Close so a persistently failing model backend cannot
+	// hand opnborg an arbitrarily large error page to swallow. Typical error
+	// bodies (a few hundred bytes) are drained fully, which lets the
+	// keep-alive transport return the connection to the pool instead of
+	// tearing it down after every failing probe; the health checks fire on
+	// every /config dashboard render, so a failing backend must not re-handshake
+	// a fresh TCP connection per render.
+	_drainLimitBytes = 4096
 	// _ollamaMaxDiffLines caps the number of diff lines sent to the model so a
 	// large configuration rotation does not overrun the model context window.
 	// Only the first 100 lines of the enriched diff are forwarded; the tail is
@@ -291,6 +300,7 @@ func ollamaGenerate(config *OPNCall, prompt string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		drainResponse(resp)
 		displayChan <- fmt.Appendf(nil, "[OLLAMA][ERROR] HTTP %s", resp.Status)
 		return "", fmt.Errorf("ollama %s: HTTP %s", endpoint, resp.Status)
 	}
@@ -364,6 +374,7 @@ func openaiGenerate(config *OPNCall, prompt string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		drainResponse(resp)
 		displayChan <- fmt.Appendf(nil, "[OPENAI][ERROR] HTTP %s", resp.Status)
 		return "", fmt.Errorf("openai %s: HTTP %s", endpoint, resp.Status)
 	}
@@ -394,6 +405,16 @@ func openaiGenerateWithRetry(config *OPNCall, prompt string) (string, error) {
 	return generateWithRetry("OPENAI", func(attempt int) (string, error) {
 		return openaiGenerate(config, prompt)
 	})
+}
+
+// drainResponse discards up to _drainLimitBytes of a non-200 response body
+// before the deferred Close, so the keep-alive transport can reuse the
+// connection (a small error page is drained fully) while a hostile or wedged
+// backend cannot hand opnborg an arbitrarily large error body to swallow on
+// a health-check path that fires on every dashboard render. The read error is
+// irrelevant here: Close follows immediately either way.
+func drainResponse(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, _drainLimitBytes))
 }
 
 // generateWithRetry is the shared retry loop used by both the Ollama and
@@ -480,6 +501,7 @@ func ollamaHealthCheck(config *OPNCall) ollamaHealth {
 	defer resp.Body.Close()
 	h.ServerReachable = true
 	if resp.StatusCode != http.StatusOK {
+		drainResponse(resp)
 		h.Err = fmt.Sprintf("api: HTTP %s", resp.Status)
 		return h
 	}
@@ -586,6 +608,7 @@ func openaiHealthCheck(config *OPNCall) openaiHealth {
 	h.ServerReachable = true
 	h.HTTPStatus = resp.Status
 	if resp.StatusCode != http.StatusOK {
+		drainResponse(resp)
 		h.Err = fmt.Sprintf("api: HTTP %s", resp.Status)
 		return h
 	}

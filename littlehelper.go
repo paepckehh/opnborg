@@ -92,7 +92,7 @@ func outSlice(msg []byte, config *OPNCall) {
 }
 
 // displayChan channel for the display engine
-var displayChan, display, wg = make(chan []byte, 20), sync.WaitGroup{}, sync.WaitGroup{}
+var displayChan, wg = make(chan []byte, 20), sync.WaitGroup{}
 
 // _cfg is the package-level handle on the live OPNCall config, captured when
 // the httpd arms so the WebUI render path (which has no config parameter) can
@@ -106,7 +106,6 @@ func startLog(config *OPNCall) {
 			appendProgress(msg)
 			outSlice(msg, config)
 		}
-		display.Done()
 	}()
 }
 

@@ -245,10 +245,20 @@ func authCheckPassword(password string) (token string, wait time.Duration, err e
 	}
 	salt, refHash := auth.salt, auth.refHash
 	if refHash == nil && auth.hash != "" {
-		// State was armed outside authInit (e.g. a test helper): decode the
-		// reference key here. This is a cheap base64 decode, not the
-		// expensive Argon2 derivation, so keeping it under the lock is fine.
+		// State was armed outside authInit: decode the reference key here.
+		// This is a cheap base64 decode, not the expensive Argon2
+		// derivation, so keeping it under the lock is fine.
 		refHash, _ = decodeHashHalf(auth.hash)
+	}
+	if refHash == nil {
+		// The armed credential state is unusable (the hash does not decode
+		// to a valid reference key). Fail loudly instead of silently comparing
+		// against nil: ConstantTimeCompare would return 0 without a panic, so
+		// every login would fail while looking exactly like a wrong password
+		// and climb the doubling lockout.
+		auth.mu.Unlock()
+		displayChan <- []byte("[AUTH][ERROR][FAIL:INVALID-CREDENTIAL-STATE] OPN_AUTH_HASH does not decode to a valid reference key")
+		return "", 0, errors.New("credential state invalid (OPN_AUTH_HASH does not decode)")
 	}
 	auth.mu.Unlock()
 

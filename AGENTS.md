@@ -12,7 +12,7 @@ Reference guide for AI agents working in the `opnborg` repository.
 >    Always use parallel package builds (the Go toolchain default); never pass `-p 1`.
 > 3. **Test** — `go test -count=1 ./...` must pass. Always use parallel test
 > 4. **Commit** — `git add . && git commit -m '<message>'`
-> 5. **Tag** — bump the patch segment only: `v0.1.<N+1>` (latest tag is `v0.1.249`).
+> 5. **Tag** — bump the patch segment only: `v0.1.<N+1>` (latest tag is `v0.1.250`).
 >    Never move, delete, or reuse an existing tag. Also bump the `SemVer` constant
 >    in `api.go` to match the new tag.
 > 6. **Push** — always push commits and tags.
@@ -68,7 +68,7 @@ All package files live at the repository root (`/`) under `package opnborg`. `cm
   2. If `config.Sync.Enable`: `readMasterConf(config)` pulls the master OPNsense XML and derives the package list (`sync-master.go`).
   3. For each server: `go actionOPN(...)` with a `sync.WaitGroup`; `wg.Wait()` blocks until the whole hive finishes a pass.
   4. If `config.dirty.Load()` (set atomically by every check-in path: the OPN workers, `srvUnifiBackup`, `srvUnifiWatch` and `srvUnifiExport` — all four must set it or a refreshed file is never committed on a store without an upstream), run `gitCheckIn` (commit + optional push).
-  5. In daemon mode, block on `<-updateOPN` (tick channel from the background timer, or poked by the `/force` HTTP handler via a non-blocking select). In one-shot mode (`OPN_NODAEMON`), close `displayChan`, wait, and return.
+  5. In daemon mode, block on `<-updateOPN` (tick channel from the background timer, or poked by the `/force` HTTP handler via a non-blocking select). In one-shot mode (`OPN_NODAEMON`), return immediately; `displayChan` is deliberately never closed (`close(displayChan)` exists nowhere) and process exit terminates the log-engine goroutine naturally.
 
 ### Per-server backup (`actionOPN.go`)
 

@@ -130,6 +130,11 @@ func installPKG(config *OPNCall, server, pkg string) error {
 	req.Header.Set("User-Agent", _userAgent)
 	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth(config.Key, config.Secret)
+	// Connection: close - the transport must never pool an OPNsense API
+	// stream (see getRequest): every other API fetch carries it, and an
+	// abandoned pooled connection here leaves the idle TLS conn plus its
+	// transport readLoop goroutine alive until the appliance closes it.
+	req.Close = true
 
 	// connect
 	client := opnClient(config, 4)
@@ -213,7 +218,7 @@ func fetchXML(server string, config *OPNCall) (data []byte, err error) {
 	// its state into the next try.
 	var lastErr error
 	for attempt := 1; attempt <= _fetchMaxAttempts; attempt++ {
-		data, err = fetchXMLAttempt(targetURL, server, config, attempt)
+		data, err = fetchXMLAttempt(targetURL, config, attempt)
 		if err == nil {
 			return data, nil
 		}
@@ -230,7 +235,7 @@ func fetchXML(server string, config *OPNCall) (data []byte, err error) {
 }
 
 // fetchXMLAttempt performs a single backup XML download attempt.
-func fetchXMLAttempt(targetURL, server string, config *OPNCall, attempt int) ([]byte, error) {
+func fetchXMLAttempt(targetURL string, config *OPNCall, attempt int) ([]byte, error) {
 
 	// setup request
 	req, err := getRequest(targetURL, _userAgent)
