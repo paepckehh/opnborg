@@ -2,6 +2,7 @@ package opnborg
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -29,13 +30,18 @@ func startWeb(c *OPNCall) {
 		return
 	}
 
-	// get listener, bind ports
-	listener, err := getHTTPTLS(c)
-	if err != nil {
-		displayChan <- []byte("[HTTPD-SRV][FATAL][FAIL:LISTENER] " + err.Error())
-		fmt.Println(err)
-		return
-	}
+	// Wait until the configured DNS-name fetch targets resolve before the
+	// first bind (see netgate.go): at init not every network resource
+	// (interface, ip, socket, resolver) may be declared yet, and binding onto
+	// a half-initialised network wedges or drops the WebUI. The gate probes
+	// every netProbeEvery seconds and logs while resolution is still broken;
+	// backup passes meanwhile keep soft-failing on their own timeouts.
+	awaitNetGate(c, "HTTPD")
+
+	// get listener, bind ports. A failing bind (listen ip not declared on any
+	// interface yet, TLS material not mounted yet) soft-fails and retries on
+	// the same cadence instead of dropping the httpd for good (netgate.go).
+	listener := listenRetry("HTTPD-SRV", func() (net.Listener, error) { return getHTTPTLS(c) })
 
 	// setup mux
 	mux := http.NewServeMux()

@@ -3,6 +3,8 @@ package opnborg
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/cnaude/go-syslog/syslog/v3"
 	"github.com/natefinch/lumberjack"
@@ -32,35 +34,49 @@ func startRSysLog(config *OPNCall) {
 		Compress:   true, // Compress old log files
 	})
 
+	// Wait until the configured DNS-name fetch targets resolve before the
+	// first bind (see netgate.go), then bind soft-failing: a failed UDP bind
+	// (listen ip not declared on any interface yet) is logged and retried
+	// every netProbeEvery seconds instead of dropping the collector for
+	// good, so the daemon auto-recovers its syslog listener.
+	awaitNetGate(config, "RSYSLOG")
+
 	// setup log server
-	channel := make(syslog.LogPartsChannel)
-	handler := syslog.NewChannelHandler(channel)
-	server := syslog.NewServer()
-	server.SetFormat(syslog.RFC5424)
-	server.SetHandler(handler)
-	if err := server.ListenUDP(config.RSysLog.Server); err != nil {
-		displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER][FAIL] listen interface (udp): " + err.Error())
-		return
-	}
-	if err := server.Boot(); err != nil {
-		// release the already-bound UDP socket so a retry or a config fix
-		// can rebind the same port
-		_ = server.Kill()
-		displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER][FAIL] server " + err.Error())
-		return
-	}
-
-	go func(channel syslog.LogPartsChannel) {
-		for line := range channel {
-			log.Info(line)
+	for attempt := 1; ; attempt++ {
+		channel := make(syslog.LogPartsChannel)
+		handler := syslog.NewChannelHandler(channel)
+		server := syslog.NewServer()
+		server.SetFormat(syslog.RFC5424)
+		server.SetHandler(handler)
+		if err := server.ListenUDP(config.RSysLog.Server); err != nil {
+			displayChan <- []byte("[RSYSLOG][BIND][FAIL] listen interface (udp): " + err.Error() +
+				" [ATTEMPT] " + strconv.Itoa(attempt) + ", retrying in " + netProbeEvery.String())
+			time.Sleep(netProbeEvery)
+			continue
 		}
-	}(channel)
+		if err := server.Boot(); err != nil {
+			// release the already-bound UDP socket so the retry can rebind
+			// the same port
+			_ = server.Kill()
+			displayChan <- []byte("[RSYSLOG][BIND][FAIL] server " + err.Error() +
+				" [ATTEMPT] " + strconv.Itoa(attempt) + ", retrying in " + netProbeEvery.String())
+			time.Sleep(netProbeEvery)
+			continue
+		}
 
-	// info
-	if config.Debug {
-		displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER] listen interface (udp): " + config.RSysLog.Server)
-		displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER] logging to: " + logFile)
+		go func(channel syslog.LogPartsChannel) {
+			for line := range channel {
+				log.Info(line)
+			}
+		}(channel)
+
+		// info
+		if config.Debug {
+			displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER] listen interface (udp): " + config.RSysLog.Server)
+			displayChan <- []byte("[RSYSLOG][SPIN-UP-LOG-SERVER] logging to: " + logFile)
+		}
+
+		server.Wait()
+		return
 	}
-
-	server.Wait()
 }

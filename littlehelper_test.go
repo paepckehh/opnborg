@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -20,6 +21,7 @@ import (
 	"html"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10613,5 +10615,178 @@ func TestAuthHashResultsPageDefinesCopyHelper(t *testing.T) {
 	form := getAuthHashHTML("", "", "", false)
 	if !strings.Contains(form, "function pwScore(") {
 		t.Error("form page must keep the password quality checker")
+	}
+}
+
+// --- netgate.go -------------------------------------------------------------
+
+// TestNetDNSGateHosts pins the DNS gate indicator set: only resolver names
+// among the configured fetch targets gate the network binds, never raw ip
+// literals (v4/v6, bracketed or bare); the master joins only while sync is
+// enabled; malformed entries and duplicates are dropped.
+func TestNetDNSGateHosts(t *testing.T) {
+	tests := []struct {
+		name    string
+		targets string
+		master  string
+		sync    bool
+		want    []string
+	}{
+		{
+			name:    "dns names with ports and tags",
+			targets: "opn01.lan:8443#edge,opn02.lan#core,opn03.lan",
+			want:    []string{"opn01.lan", "opn02.lan", "opn03.lan"},
+		},
+		{
+			name:    "raw ip literals never gate",
+			targets: "10.0.0.1:443,10.0.0.2,[2001:db8::1]:443,2001:db8::2",
+			want:    nil,
+		},
+		{
+			name:    "mixed: only names gate",
+			targets: "10.0.0.1,opn01.lan#edge,2001:db8::1,opn02.lan:8443",
+			want:    []string{"opn01.lan", "opn02.lan"},
+		},
+		{
+			name:    "master joins while sync enabled",
+			targets: "opn01.lan",
+			master:  "opn-master.lan",
+			sync:    true,
+			want:    []string{"opn01.lan", "opn-master.lan"},
+		},
+		{
+			name:    "master skipped when sync off",
+			targets: "opn01.lan",
+			master:  "opn-master.lan",
+			want:    []string{"opn01.lan"},
+		},
+		{
+			name:    "duplicates and malformed entries collapse",
+			targets: "opn01.lan,opn01.lan:443,opn01.lan#tag,a##b,,",
+			want:    []string{"opn01.lan"},
+		},
+		{
+			name:    "empty targets",
+			targets: "",
+			want:    nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &OPNCall{Targets: tt.targets}
+			config.Sync.Enable = tt.sync
+			config.Sync.Master = tt.master
+			got := netDNSGateHosts(config)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("netDNSGateHosts(%q, master=%q, sync=%v) = %v, want %v",
+					tt.targets, tt.master, tt.sync, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestAwaitNetGateWaitsUntilDNSResolves pins the soft-fail/auto-recover
+// contract of the network gate: while the configured DNS-name fetch targets
+// do not resolve, every probe is logged and retried on the netProbeEvery
+// cadence instead of wedging; the moment resolution recovers the gate
+// returns and announces the recovery.
+func TestAwaitNetGateWaitsUntilDNSResolves(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	savedLookup, savedEvery, savedTimeout := netLookupHost, netProbeEvery, netProbeTimeout
+	t.Cleanup(func() { netLookupHost, netProbeEvery, netProbeTimeout = savedLookup, savedEvery, savedTimeout })
+	netProbeEvery, netProbeTimeout = time.Millisecond, 10*time.Millisecond
+
+	var calls atomic.Int32
+	netLookupHost = func(_ context.Context, host string) error {
+		if host != "opn01.lan" {
+			t.Errorf("gate probed unexpected host %q, want %q", host, "opn01.lan")
+		}
+		if calls.Add(1) < 3 {
+			return errors.New("resolver down")
+		}
+		return nil
+	}
+
+	// Capture the gate logs (the background drain from
+	// ensureDisplayDrained still holds the old channel).
+	savedChan := displayChan
+	displayChan = make(chan []byte, 8)
+	t.Cleanup(func() { displayChan = savedChan })
+
+	config := &OPNCall{Targets: "opn01.lan:8443#edge"}
+	probes := awaitNetGate(config, "TEST-GATE")
+	if probes != 3 {
+		t.Errorf("awaitNetGate probes = %d, want 3 (two broken, one healthy)", probes)
+	}
+
+	var waits, ready int
+	for range 8 {
+		select {
+		case msg := <-displayChan:
+			switch {
+			case strings.Contains(string(msg), "[NET][DNS][GATE][WAIT]"):
+				waits++
+			case strings.Contains(string(msg), "[NET][DNS][GATE][READY]"):
+				ready++
+			}
+		default:
+		}
+	}
+	if waits != 2 {
+		t.Errorf("gate WAIT log lines = %d, want 2 (one per broken probe)", waits)
+	}
+	if ready != 1 {
+		t.Errorf("gate READY log lines = %d, want 1 (recovery announcement)", ready)
+	}
+}
+
+// TestAwaitNetGateSkipsWithoutDNSNames: with raw-ip fetch targets only the
+// resolver is never consulted and the bind is not delayed.
+func TestAwaitNetGateSkipsWithoutDNSNames(t *testing.T) {
+	savedLookup, savedEvery := netLookupHost, netProbeEvery
+	t.Cleanup(func() { netLookupHost, netProbeEvery = savedLookup, savedEvery })
+	// any sleep here would blow the test timeout
+	netProbeEvery = time.Hour
+	called := false
+	netLookupHost = func(context.Context, string) error {
+		called = true
+		return nil
+	}
+
+	config := &OPNCall{Targets: "10.0.0.1:443,10.0.0.2,[2001:db8::1]:443"}
+	if probes := awaitNetGate(config, "TEST-SKIP"); probes != 0 {
+		t.Errorf("awaitNetGate probes = %d, want 0 without dns-name targets", probes)
+	}
+	if called {
+		t.Error("gate consulted the resolver although no dns-name targets are configured")
+	}
+}
+
+// TestListenRetrySoftFailsAndRecovers pins the bind soft-fail contract: a
+// failing listen bind (listen ip not declared on any interface yet) is
+// logged and retried on the netProbeEvery cadence until it succeeds,
+// instead of dropping the listener goroutine for good.
+func TestListenRetrySoftFailsAndRecovers(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	savedEvery := netProbeEvery
+	t.Cleanup(func() { netProbeEvery = savedEvery })
+	netProbeEvery = time.Millisecond
+
+	var calls atomic.Int32
+	listener := listenRetry("TEST-BIND", func() (net.Listener, error) {
+		if calls.Add(1) < 3 {
+			return nil, errors.New("cannot assign requested address")
+		}
+		return net.Listen("tcp", "127.0.0.1:0")
+	})
+	t.Cleanup(func() { _ = listener.Close() })
+
+	if listener == nil {
+		t.Fatal("listenRetry returned a nil listener")
+	}
+	if calls.Load() != 3 {
+		t.Errorf("listenRetry attempts = %d, want 3 (two failing, one bound)", calls.Load())
 	}
 }
