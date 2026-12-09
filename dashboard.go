@@ -158,27 +158,38 @@ func gatherGitRepo(config *OPNCall, d *dashboardStats) {
 	d.gitRepo = true
 	head, err := repo.Head()
 	if err != nil {
-		// no commits yet (unborn HEAD) — still a valid repo, just empty
-		return
+		// An unborn HEAD (no commits yet) is the only benign Head() failure.
+		// Every other error is surfaced instead of rendering an empty, clean
+		// looking panel.
+		if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			d.gitError = "read HEAD: " + err.Error()
+			return
+		}
+		// fall through so pending backups are reported, never "clean"
+		head = nil
 	}
-	d.gitHead = head.Hash().String()
-	if len(d.gitHead) > 7 {
-		d.gitHead = d.gitHead[:7]
+	if head != nil {
+		d.gitHead = head.Hash().String()
+		if len(d.gitHead) > 7 {
+			d.gitHead = d.gitHead[:7]
+		}
 	}
-	commit, err := repo.CommitObject(head.Hash())
-	if err == nil {
-		d.gitLastCommit = commit.Author.When
-		d.gitLastMsg = strings.TrimSpace(commit.Message)
-		if len(d.gitLastMsg) > 80 {
-			// truncateUTF8 keeps the cut on a rune boundary so a model-authored
-			// headline with multi-byte characters never renders as mojibake
-			d.gitLastMsg = truncateUTF8(d.gitLastMsg, 77) + "..."
+	if head != nil {
+		if commit, err := repo.CommitObject(head.Hash()); err == nil {
+			d.gitLastCommit = commit.Author.When
+			d.gitLastMsg = strings.TrimSpace(commit.Message)
+			if len(d.gitLastMsg) > 80 {
+				// truncateUTF8 keeps the cut on a rune boundary so a model-authored
+				// headline with multi-byte characters never renders as mojibake
+				d.gitLastMsg = truncateUTF8(d.gitLastMsg, 77) + "..."
+			}
 		}
 	}
 	// count commits up to a sane cap so a huge history does not stall the page
 	const commitCap = 10000
-	iter, err := repo.Log(&git.LogOptions{From: head.Hash()})
-	if err == nil {
+	if head == nil {
+		// unborn HEAD: no commit history to count
+	} else if iter, err := repo.Log(&git.LogOptions{From: head.Hash()}); err == nil {
 		defer iter.Close()
 		for {
 			_, err := iter.Next()
@@ -388,6 +399,9 @@ func getDashboard(config *OPNCall) string {
 		msg := d.gitLastMsg
 		if msg == "" {
 			msg = "n/a"
+		}
+		if d.gitError != "" {
+			msg = html.EscapeString(msg) + " (" + html.EscapeString(d.gitError) + ")"
 		}
 		writeDashRow(&s, "HEAD", head)
 		writeDashRow(&s, "Commits", strconv.Itoa(d.gitCommits))

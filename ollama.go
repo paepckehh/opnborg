@@ -857,6 +857,11 @@ func gitDiffText(repo *git.Repository, wtree *git.Worktree) (string, error) {
 	fs := wtree.Filesystem
 	stats := make([]fileDiffStat, 0, len(paths))
 	for _, pth := range paths {
+		if isApprovalDBPath(pth) || strings.HasPrefix(pth, _approvalDBDir+"/") || pth == _approvalDBDir {
+			// the approval ledger never reaches the model prompt, not even
+			// as a diff of a legacy tracked copy
+			continue
+		}
 		st := status[pth]
 		headContent, err := headFileContent(headTree, pth)
 		if err != nil {
@@ -940,7 +945,7 @@ func truncateUTF8(s string, max int) string {
 func headFileContent(tree *object.Tree, pth string) (string, error) {
 	entry, err := tree.FindEntry(pth)
 	if err != nil {
-		if errors.Is(err, object.ErrEntryNotFound) || errors.Is(err, object.ErrFileNotFound) {
+		if errors.Is(err, object.ErrEntryNotFound) || errors.Is(err, object.ErrFileNotFound) || errors.Is(err, object.ErrDirectoryNotFound) {
 			return "", nil
 		}
 		return "", err

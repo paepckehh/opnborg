@@ -1651,6 +1651,300 @@ func TestCheckInstallPKGEmptyPlugins(t *testing.T) {
 	}
 }
 
+// TestCheckInstallPKGDisabledWithoutSyncEnv guards the OPN_SYNC_PKG gate:
+// a master-derived package list alone must never install anything, so a host
+// missing every package is left untouched and reports no failure.
+func TestCheckInstallPKGDisabledWithoutSyncEnv(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	config := &OPNCall{}
+	config.Sync.PKG.Packages = splitPlugins("os-foo")
+	host := &Opnsense{}
+	if err := checkInstallPKG("opn01.lan", config, host); err != nil {
+		t.Errorf("package sync disabled: checkInstallPKG returned err: %v", err)
+	}
+	if !config.Sync.PKG.Enable {
+		t.Log("gate is off")
+	} else {
+		t.Error("precondition broken: PKG.Enable should be false")
+	}
+}
+
+// TestDirtyFlagClaimedAfterCheckin guards the main-loop commit decision: a
+// unifi check-in flag set between two ticks must survive the claim, and the
+// following claim (nothing new) must be false.
+func TestDirtyFlagClaimedAfterCheckin(t *testing.T) {
+	config := &OPNCall{}
+	config.dirty.Store(false)
+	if config.dirty.Swap(false) {
+		t.Error("idle claim must be false")
+	}
+	config.dirty.Store(true)
+	if !config.dirty.Swap(false) {
+		t.Error("check-in flag set between ticks was discarded")
+	}
+	if config.dirty.Swap(false) {
+		t.Error("flag must be claimed exactly once")
+	}
+}
+
+// TestCheckRSysLogConfigIPv6Listener guards the bracketed IPv6 listener form
+// setup accepts ([::1]:5140): a matching target must validate.
+func TestCheckRSysLogConfigIPv6Listener(t *testing.T) {
+	config := &OPNCall{}
+	config.RSysLog.Server = "[::1]:5140"
+	if err := checkRSysLogConfig("opn01.lan", config, getLogConf([]string{"::1", "5140"})); err != nil {
+		t.Errorf("bracketed IPv6 listener: %v", err)
+	}
+	config.RSysLog.Server = "192.168.0.10:5140"
+	if err := checkRSysLogConfig("opn01.lan", config, getLogConf([]string{"192.168.0.10", "5140"})); err != nil {
+		t.Errorf("ipv4 listener: %v", err)
+	}
+	for _, bad := range []string{"5140", ":", "host", "[::1]"} {
+		config.RSysLog.Server = bad
+		if err := checkRSysLogConfig("opn01.lan", config, new(Opnsense)); err == nil || !strings.HasPrefix(err.Error(), "[TARGET-REMOTE-SYSLOG-SERVER][MISSING-HOST:PORT]") {
+			t.Errorf("%q: want missing host:port error, got %v", bad, err)
+		}
+	}
+}
+
+// TestUnifiExportNeverExposesMongoCredentials guards the display engine path
+// (stdout, syslog, and the unauthenticated /progress page): neither the start
+// notice nor a driver error quoting the connection string may carry the
+// password.
+func TestUnifiExportNeverExposesMongoCredentials(t *testing.T) {
+	const password = "s3cr3t-mongo-pass"
+	uri, err := url.Parse("mongodb://backup:" + password + "@127.0.0.1:27117/unifi")
+	if err != nil {
+		t.Fatalf("parse uri: %v", err)
+	}
+	for _, got := range []string{
+		"[UNIFI][EXPORT][SERVER][START][MONGODB-URI] " + redactURLCredentials(uri),
+		redactMongoError("ping failed: server selection error: "+uri.String()+" auth failed", uri),
+	} {
+		if strings.Contains(got, password) {
+			t.Errorf("export log line leaked the MongoDB password: %q", got)
+		}
+	}
+	if got := redactMongoError("plain failure", nil); got != "plain failure" {
+		t.Errorf("nil uri: %q", got)
+	}
+}
+
+// gitTestStore seeds a store with one commit and returns its repo, worktree
+// and config.
+func gitTestStore(t *testing.T) (*git.Repository, *git.Worktree, *OPNCall) {
+	t.Helper()
+	ensureDisplayDrained(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	store := t.TempDir()
+	config := &OPNCall{Path: store, Email: "test@opnborg"}
+	config.Git.Enable = true
+	if err := gitInit(config); err != nil {
+		t.Fatalf("gitInit: %v", err)
+	}
+	repo, err := gitRepo(config.Path)
+	if err != nil {
+		t.Fatalf("gitRepo: %v", err)
+	}
+	wtree, err := repo.Worktree()
+	if err != nil {
+		t.Fatalf("Worktree: %v", err)
+	}
+	return repo, wtree, config
+}
+
+// TestGitDiffTextExcludesTrackedLedger guards the AI prompt: a legacy
+// tracked approval ledger that differs from the worktree must never reach
+// the model, while the real config change still does.
+func TestGitDiffTextExcludesTrackedLedger(t *testing.T) {
+	repo, wtree, config := gitTestStore(t)
+	if err := os.WriteFile(filepath.Join(config.Path, _approvalDBName), []byte("ledger-v1"), 0660); err != nil {
+		t.Fatalf("write ledger: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(config.Path, "fw01.lan"), 0770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.Path, "fw01.lan", "current.xml"), []byte("<a/>"), 0660); err != nil {
+		t.Fatalf("write xml: %v", err)
+	}
+	if _, err := wtree.Add("fw01.lan/current.xml"); err != nil {
+		t.Fatalf("add xml: %v", err)
+	}
+	// drop the ledger ignore lines so the legacy tracked state can be seeded
+	if err := os.WriteFile(filepath.Join(config.Path, _gitignore), []byte(".archive\nCONFIG*\nLogs\n"), 0660); err != nil {
+		t.Fatalf("write gitignore: %v", err)
+	}
+	if _, err := wtree.Add(_gitignore); err != nil {
+		t.Fatalf("add gitignore: %v", err)
+	}
+	if _, err := wtree.Add(_approvalDBName); err != nil {
+		t.Fatalf("add ledger: %v", err)
+	}
+	if _, err := wtree.Commit("seed", &git.CommitOptions{Author: &gitobject.Signature{Name: "seed", Email: "test@opnborg", When: time.Now()}}); err != nil {
+		t.Fatalf("seed commit: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.Path, _approvalDBName), []byte("ledger-v2-SECRET"), 0660); err != nil {
+		t.Fatalf("rewrite ledger: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.Path, "fw01.lan", "current.xml"), []byte("<b/>"), 0660); err != nil {
+		t.Fatalf("rewrite xml: %v", err)
+	}
+	diff, err := gitDiffText(repo, wtree)
+	if err != nil {
+		t.Fatalf("gitDiffText: %v", err)
+	}
+	if strings.Contains(diff, "ledger-v2-SECRET") || strings.Contains(diff, _approvalDBName) {
+		t.Errorf("approval ledger content reached the model prompt: %q", diff)
+	}
+	if !strings.Contains(diff, "<b/>") {
+		t.Errorf("config change missing from the model prompt: %q", diff)
+	}
+}
+
+// TestGitDiffTextNewServerDirectory guards the first check-in of a server
+// whose directory does not exist in HEAD: the diff must be produced instead
+// of failing on go-git's directory-not-found, which forced the fallback
+// commit message (and so an untracked approval ledger entry).
+func TestGitDiffTextNewServerDirectory(t *testing.T) {
+	repo, wtree, config := gitTestStore(t)
+	_ = repo
+	// one existing commit: the HEAD tree has no fw01.lan directory yet
+	if err := os.WriteFile(filepath.Join(config.Path, "seed"), []byte("seed"), 0660); err != nil {
+		t.Fatalf("write seed: %v", err)
+	}
+	if _, err := wtree.Add("seed"); err != nil {
+		t.Fatalf("add seed: %v", err)
+	}
+	if _, err := wtree.Commit("seed", &git.CommitOptions{Author: &gitobject.Signature{Name: "seed", Email: "test@opnborg", When: time.Now()}}); err != nil {
+		t.Fatalf("seed commit: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(config.Path, "fw01.lan"), 0770); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.Path, "fw01.lan", "current.xml"), []byte("<first-backup/>"), 0660); err != nil {
+		t.Fatalf("write xml: %v", err)
+	}
+	diff, err := gitDiffText(repo, wtree)
+	if err != nil {
+		t.Fatalf("gitDiffText: %v", err)
+	}
+	if !strings.Contains(diff, "<first-backup/>") {
+		t.Errorf("first backup of a new server must be diffed, got %q", diff)
+	}
+}
+
+// TestGatherAuditCommitsReportsTruncation guards the audit cap signal: when
+// the window holds more commits than the page lists, the caller must know so
+// the page can say the listing is cut.
+func TestGatherAuditCommitsReportsTruncation(t *testing.T) {
+	repo, wtree, config := gitTestStore(t)
+	sign := &gitobject.Signature{Name: "test", Email: "test@opnborg", When: time.Now()}
+	for i := 0; i <= _auditCap; i++ {
+		if err := os.WriteFile(filepath.Join(config.Path, "n"), []byte(strconv.Itoa(i)), 0660); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		if _, err := wtree.Add("n"); err != nil {
+			t.Fatalf("add %d: %v", i, err)
+		}
+		if _, err := wtree.Commit(strconv.Itoa(i), &git.CommitOptions{Author: sign}); err != nil {
+			t.Fatalf("commit %d: %v", i, err)
+		}
+	}
+	commits, truncated, err := gatherAuditCommits(config, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("gatherAuditCommits: %v", err)
+	}
+	if len(commits) != _auditCap || !truncated {
+		t.Errorf("got %d commits, truncated=%v; want %d commits and a truncation signal", len(commits), truncated, _auditCap)
+	}
+	_ = repo
+}
+
+// TestGatherGitRepoUnbornHeadCountsPending guards the unborn-HEAD state:
+// backups waiting for the first commit must render as pending, never clean.
+func TestGatherGitRepoUnbornHeadCountsPending(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := git.PlainInit(dir, false); err != nil {
+		t.Fatalf("init repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pending.xml"), []byte("<a/>"), 0660); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	cfg := &OPNCall{Path: dir}
+	cfg.Git.Enable = true
+	d := dashboardStats{}
+	gatherGitRepo(cfg, &d)
+	if d.gitDirty != 1 || d.gitStatusErr != "" || d.gitError != "" {
+		t.Errorf("unborn HEAD: dirty=%d statusErr=%q err=%q, want 1 pending and no error", d.gitDirty, d.gitStatusErr, d.gitError)
+	}
+}
+
+// TestSetupAnchorsRelativeWebPaths guards the paths that outlive the startup
+// directory: the WebUI chdir into the store must not change what a relative
+// TLS material path or a relative unifi watch folder resolves to.
+func TestSetupAnchorsRelativeWebPaths(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"certs", "watch"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0770); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "watch", "autobackup_meta.json"), []byte("{}"), 0660); err != nil {
+		t.Fatalf("write meta: %v", err)
+	}
+	base := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(base, 0770); err != nil {
+		t.Fatalf("mkdir base: %v", err)
+	}
+	saved := unifiWatchEnable.Load()
+	savedPath := unifiWatchPath
+	t.Cleanup(func() { unifiWatchEnable.Store(saved); unifiWatchPath = savedPath })
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.Chdir(base); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	for _, k := range []string{"OPN_UNIFI_WATCH_PATH", "OPN_HTTPD_CACERT", "OPN_HTTPD_CAKEY", "OPN_HTTPD_CACLIENT", "OPN_PATH"} {
+		withEnv(t, k, "", false)
+	}
+	withEnv(t, "OPN_UNIFI_WATCH_PATH", "../../watch", true)
+	withEnv(t, "OPN_HTTPD_CACERT", "../../certs/ca.crt", true)
+	withEnv(t, "OPN_HTTPD_CAKEY", "../../certs/ca.key", true)
+	withEnv(t, "OPN_HTTPD_CACLIENT", "../../certs/client.crt", true)
+	withEnv(t, "OPN_PATH", dir, true)
+	config, err := Setup()
+	if err != nil {
+		t.Skipf("setup needs more env in this checkout: %v", err)
+	}
+	if !config.Unifi.Watch.Enable {
+		t.Fatalf("watch not enabled: %s", config.Unifi.Watch.SetupErr)
+	}
+	for name, got := range map[string]string{
+		"watch":    config.Unifi.Watch.Path,
+		"meta":     config.Unifi.Watch.Meta,
+		"global":   unifiWatchPath,
+		"cert":     config.Httpd.CAcert,
+		"key":      config.Httpd.CAkey,
+		"clientCA": config.Httpd.CAClient,
+	} {
+		want := filepath.Join(dir, "certs")
+		if name == "watch" || name == "meta" || name == "global" {
+			want = filepath.Join(dir, "watch")
+		}
+		if !filepath.IsAbs(got) || !strings.HasPrefix(got, want) {
+			t.Errorf("%s = %q, want an absolute path under %s", name, got, want)
+		}
+	}
+}
+
 // --- Unifi autoBackup folder watch: setup gating ---------------------------
 
 // setupUnifiWatchEnv prepares a temp source folder with the given marker file
@@ -5553,7 +5847,7 @@ func TestGatherAuditCommits(t *testing.T) {
 		t.Fatalf("commit 2: %v", err)
 	}
 
-	commits, err := gatherAuditCommits(config, time.Now().Add(-24*time.Hour))
+	commits, _, err := gatherAuditCommits(config, time.Now().Add(-24*time.Hour))
 	if err != nil {
 		t.Fatalf("gatherAuditCommits: %v", err)
 	}

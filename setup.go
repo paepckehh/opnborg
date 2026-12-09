@@ -96,6 +96,12 @@ func Setup() (*OPNCall, error) {
 				displayChan <- []byte("[UNIFI][WATCH][DISABLED][" + config.Unifi.Watch.SetupErr + "] " + metaPath)
 			} else {
 				config.Unifi.Watch.Enable = true
+				// the watcher outlives the startup directory: startWeb chdirs
+				// into the store, so a relative source path is anchored here
+				if abs, absErr := filepath.Abs(watchPath); absErr == nil {
+					watchPath = abs
+					metaPath = filepath.Join(watchPath, "autobackup_meta.json")
+				}
 				config.Unifi.Watch.Path = watchPath
 				config.Unifi.Watch.Meta = metaPath
 				if fi, err := os.Stat(metaPath); err == nil {
@@ -257,6 +263,13 @@ func Setup() (*OPNCall, error) {
 		config.Httpd.CAcert = os.Getenv("OPN_HTTPD_CACERT")
 		config.Httpd.CAkey = os.Getenv("OPN_HTTPD_CAKEY")
 		config.Httpd.CAClient = os.Getenv("OPN_HTTPD_CACLIENT")
+		// startWeb chdirs into the store and never returns, so relative
+		// TLS material paths are anchored to the startup directory here
+		for _, p := range []*string{&config.Httpd.CAcert, &config.Httpd.CAkey, &config.Httpd.CAClient} {
+			if abs, absErr := filepath.Abs(*p); absErr == nil {
+				*p = abs
+			}
+		}
 		config.Httpd.Color.FG = "white"
 		config.Httpd.Color.BG = "#333333"
 		if isEnv("OPN_HTTPD_COLOR_FG") {

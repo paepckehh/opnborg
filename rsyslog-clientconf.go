@@ -2,6 +2,7 @@ package opnborg
 
 import (
 	"errors"
+	"net"
 	"strings"
 )
 
@@ -31,11 +32,17 @@ const (
 // checkRSysLogConfig verifies the remote syslog client configuration on the
 // target server matches the opnborg-managed default.
 func checkRSysLogConfig(server string, config *OPNCall, opn *Opnsense) error {
-	srv := strings.Split(config.RSysLog.Server, ":")
-	if len(srv) != 2 || srv[0] == "" || srv[1] == "" {
-		return errors.New("[TARGET-REMOTE-SYSLOG-SERVER][MISSING-HOST:PORT] " + config.RSysLog.Server)
+	host, port, err := net.SplitHostPort(config.RSysLog.Server)
+	if err != nil || host == "" || port == "" {
+		// plain host:port without brackets; a bare IPv6 address has several
+		// colons and no port, so it must not be split.
+		srv := strings.Split(config.RSysLog.Server, ":")
+		if len(srv) != 2 || srv[0] == "" || srv[1] == "" {
+			return errors.New("[TARGET-REMOTE-SYSLOG-SERVER][MISSING-HOST:PORT] " + config.RSysLog.Server)
+		}
+		host, port = srv[0], srv[1]
 	}
-	return compareLogConf(server, srv, opn)
+	return compareLogConf(server, []string{host, port}, opn)
 }
 
 // compareLogConf compares the live syslog destination on the target against

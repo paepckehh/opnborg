@@ -11,6 +11,12 @@ import (
 // error so the caller (actionOPN) can mark the hive member as degraded.
 func checkInstallPKG(server string, config *OPNCall, opn *Opnsense) error {
 
+	// OPN_MASTER alone only derives the master package list; installs need
+	// OPN_SYNC_PKG, otherwise plugins are pushed to every target unasked.
+	if !config.Sync.PKG.Enable {
+		return nil
+	}
+
 	// extract installed plugins from the target host (empty => none installed)
 	srvpkg := splitPlugins(opn.System.Firmware.Plugins)
 

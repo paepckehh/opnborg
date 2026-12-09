@@ -182,9 +182,6 @@ func srv(config *OPNCall) error {
 
 	// main loop
 	for {
-		// reset global (atomic) git worktree state tracker
-		config.dirty.Store(false)
-
 		// is opnsense hive is enabled
 		if config.Enable {
 
@@ -217,12 +214,16 @@ func srv(config *OPNCall) error {
 			endBackupPass()
 		}
 
+		// claim the dirty flag only after every worker finished: a reset at
+		// the start of the tick could discard a unifi check-in that landed
+		// since the previous commit, leaving that file uncommitted.
+		dirty := config.dirty.Swap(false)
 		// check files into local git repo. gitCheckIn handles both the
 		// dirty-worktree case (commit + push + gc) and the clean-worktree but
 		// upstream-configured case (reconcile remote every pass so a previous
 		// failed push or upstream drift is corrected), so a single call covers
 		// both branches.
-		if config.Git.Enable && (config.dirty.Load() || config.Git.Upstream != "") {
+		if config.Git.Enable && (dirty || config.Git.Upstream != "") {
 			if committed, err := gitCheckIn(config); err != nil {
 				// a failed commit or push must never kill the daemon: the next
 				// tick retries, and the failure is surfaced on the display engine
@@ -232,7 +233,7 @@ func srv(config *OPNCall) error {
 				displayChan <- []byte("[CHANGES-DETECTED][GIT][REPO][CHECKIN][FINISH]")
 			}
 		}
-		if config.dirty.Load() {
+		if dirty {
 			displayChan <- []byte("[CHANGES-DETECTED][UPDATES-DONE][FINISH]")
 		}
 

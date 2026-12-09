@@ -176,7 +176,7 @@ func renderAuditPage(config *OPNCall, rangeSlug string, q *http.Request) string 
 	window := _auditRanges[rangeSlug]
 	label := auditRangeLabel(rangeSlug)
 	since := time.Now().Add(-window)
-	commits, err := gatherAuditCommits(config, since)
+	commits, truncated, err := gatherAuditCommits(config, since)
 	if err != nil {
 		return "<div class=\"dashboard\"><h2>BorgConfigAUDIT &middot; Git Commit History &middot; " + html.EscapeString(label) + "</h2><div class=\"dash-row\"><span class=\"dash-value dash-err\">" + html.EscapeString(err.Error()) + "</span></div></div>"
 	}
@@ -203,6 +203,9 @@ func renderAuditPage(config *OPNCall, rangeSlug string, q *http.Request) string 
 	s.WriteString(" (")
 	s.WriteString(strconv.Itoa(len(commits)))
 	s.WriteString(" commits).</p>")
+	if truncated {
+		s.WriteString("<p class=\"cfg-intro\"><span class=\"dash-warn\">Listing stops at " + strconv.Itoa(_auditCap) + " commits; older commits in this window are not shown and are not part of the summary above. Narrow the window to review them.</span></p>")
+	}
 	if len(commits) == 0 {
 		s.WriteString("<div class=\"audit-empty\"><span class=\"dash-muted\">no commits in the selected window</span></div>")
 	} else {
@@ -285,13 +288,13 @@ type auditCommit struct {
 // the window never stalls the page. It does not call os.Chdir; the repo is
 // opened directly against config.Path so it is safe to run from the httpd
 // goroutine concurrently with the backup workers.
-func gatherAuditCommits(config *OPNCall, since time.Time) ([]auditCommit, error) {
+func gatherAuditCommits(config *OPNCall, since time.Time) (commits []auditCommit, truncated bool, err error) {
 	repo, err := git.PlainOpen(config.Path)
 	if err != nil {
 		if errors.Is(err, git.ErrRepositoryNotExists) {
-			return nil, errors.New("repository not initialised")
+			return nil, false, errors.New("repository not initialised")
 		}
-		return nil, err
+		return nil, false, err
 	}
 	head, err := repo.Head()
 	if err != nil {
@@ -299,9 +302,9 @@ func gatherAuditCommits(config *OPNCall, since time.Time) ([]auditCommit, error)
 		// Surface every other error (corrupt ref, I/O) instead of silently
 		// rendering an empty page.
 		if !errors.Is(err, plumbing.ErrReferenceNotFound) {
-			return nil, err
+			return nil, false, err
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	sinceUTC := since.UTC()
 	iter, err := repo.Log(&git.LogOptions{
@@ -309,21 +312,22 @@ func gatherAuditCommits(config *OPNCall, since time.Time) ([]auditCommit, error)
 		Since: &sinceUTC,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer iter.Close()
-	commits := make([]auditCommit, 0, _auditCap)
 	for {
 		c, err := iter.Next()
 		if err != nil {
 			// Only io.EOF ends the log walk; any other error (object store
 			// failure) must surface so the window is not silently truncated.
 			if !errors.Is(err, io.EOF) {
-				return nil, err
+				return nil, false, err
 			}
 			break
 		}
 		if len(commits) >= _auditCap {
+			// one more commit exists in the window: the listing is cut
+			truncated = true
 			break
 		}
 		ac, err := buildAuditCommit(c)
@@ -342,7 +346,7 @@ func gatherAuditCommits(config *OPNCall, since time.Time) ([]auditCommit, error)
 		}
 		commits = append(commits, ac)
 	}
-	return commits, nil
+	return commits, truncated, nil
 }
 
 // buildAuditCommit renders a single go-git commit into an auditCommit view:
