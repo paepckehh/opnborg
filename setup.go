@@ -264,8 +264,13 @@ func Setup() (*OPNCall, error) {
 		config.Httpd.CAkey = os.Getenv("OPN_HTTPD_CAKEY")
 		config.Httpd.CAClient = os.Getenv("OPN_HTTPD_CACLIENT")
 		// startWeb chdirs into the store and never returns, so relative
-		// TLS material paths are anchored to the startup directory here
+		// TLS material paths are anchored to the startup directory here. An
+		// unset variable must stay empty: filepath.Abs("") resolves to the
+		// working directory and would arm TLS with it as the certificate file.
 		for _, p := range []*string{&config.Httpd.CAcert, &config.Httpd.CAkey, &config.Httpd.CAClient} {
+			if *p == "" {
+				continue
+			}
 			if abs, absErr := filepath.Abs(*p); absErr == nil {
 				*p = abs
 			}

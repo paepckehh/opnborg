@@ -10433,6 +10433,54 @@ func TestParseTLSVersion(t *testing.T) {
 	}
 }
 
+// TestSetupUnsetHttpdTLSStaysEmpty verifies that unset OPN_HTTPD_CACERT /
+// OPN_HTTPD_CAKEY / OPN_HTTPD_CACLIENT stay empty. Anchoring them to the
+// startup directory with filepath.Abs turned the empty value into the working
+// directory, which armed TLS with the store directory as its certificate file
+// and left the WebUI listener retrying its bind forever.
+func TestSetupUnsetHttpdTLSStaysEmpty(t *testing.T) {
+	ensureDisplayDrained(t)
+	for _, k := range []string{"OPN_HTTPD_CACERT", "OPN_HTTPD_CAKEY", "OPN_HTTPD_CACLIENT", "OPN_HTTPD_DISABLE"} {
+		withEnv(t, k, "", false)
+	}
+	withEnv(t, "OPN_APIKEY", "k", true)
+	withEnv(t, "OPN_APISECRET", "s", true)
+	withEnv(t, "OPN_TARGETS", "opn01.lan", true)
+	savedHead, savedHeadStatic := _head, _headStatic
+	t.Cleanup(func() { _head, _headStatic = savedHead, savedHeadStatic })
+
+	// restore the source directory as working directory: another test may have
+	// left the process in a removed directory, where os.Getwd fails
+	_, self, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	t.Cleanup(func() { _ = os.Chdir(filepath.Dir(self)) })
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	config, err := Setup()
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if !config.Httpd.Enable {
+		t.Fatal("httpd not enabled in daemon mode")
+	}
+	if config.Httpd.CAcert != "" || config.Httpd.CAkey != "" || config.Httpd.CAClient != "" {
+		t.Fatalf("unset TLS env vars must stay empty, got cert=%q key=%q clientCA=%q",
+			config.Httpd.CAcert, config.Httpd.CAkey, config.Httpd.CAClient)
+	}
+
+	// the plain-text listener must bind without TLS material
+	config.Httpd.Server = "127.0.0.1:0"
+	listener, err := getHTTPTLS(config)
+	if err != nil {
+		t.Fatalf("getHTTPTLS without TLS material: %v", err)
+	}
+	_ = listener.Close()
+}
+
 // TestSetupTLSVersionKnobs verifies Setup wires the OPN_TLS_MIN_VERSION /
 // OPN_TLS_MAX_VERSION env knobs: defaults, explicit overrides (the
 // appliance kTLS compatibility range), and the two setup-fatal misconfigs.
