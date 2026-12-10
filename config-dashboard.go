@@ -646,9 +646,10 @@ func renderRawEnvSection() string {
 		for _, name := range unknown {
 			s.WriteString("<div class=\"raw-env-row\"><span class=\"raw-env-name\">")
 			s.WriteString(html.EscapeString(name))
-			s.WriteString("</span><span class=\"raw-env-val\">")
-			s.WriteString(renderRawEnvValue(name, live[name]))
-			s.WriteString("</span></div>")
+			// A name opnborg does not consume may be a mistyped secret var
+			// (OPN_API_SECRET for OPN_APISECRET): its value is of no
+			// diagnostic use here and this page is served unauthenticated.
+			s.WriteString("</span><span class=\"raw-env-val\"><span class=\"dash-warn\">set (value hidden)</span></span></div>")
 		}
 		s.WriteString("</div>")
 	}

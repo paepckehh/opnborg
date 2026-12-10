@@ -239,7 +239,7 @@ func Setup() (*OPNCall, error) {
 			if isEnv("OPN_RSYSLOG_SERVER") {
 				config.RSysLog.Enable = true
 				config.RSysLog.Server = os.Getenv("OPN_RSYSLOG_SERVER")
-				if len(strings.Split(config.RSysLog.Server, ":")) < 2 {
+				if !validHostPort(config.RSysLog.Server) {
 					return nil, fmt.Errorf("env variable 'OPN_RSYSLOG_SERVER' format error, example \"192.168.0.100:5140\"")
 				}
 			}
@@ -256,7 +256,7 @@ func Setup() (*OPNCall, error) {
 		config.Httpd.Server = "127.0.0.1:6464"
 		if isEnv("OPN_HTTPD_SERVER") {
 			config.Httpd.Server = os.Getenv("OPN_HTTPD_SERVER")
-			if len(strings.Split(config.Httpd.Server, ":")) < 2 {
+			if !validHostPort(config.Httpd.Server) {
 				return nil, fmt.Errorf("env variable 'OPN_HTTPD_SERVER' format error, example \"127.0.0.1:6464\"")
 			}
 		}
@@ -302,7 +302,9 @@ func Setup() (*OPNCall, error) {
 		_headStatic = s.String() + "</head>" + _lf
 		// The forced-backup dashboard polls /progress for live log lines and
 		// redirects via JS once the pass ends. The meta refresh is only a
-		// long fallback safety net in case JS is disabled or the pass hangs.
+		// long fallback safety net in case JS is disabled; the dashboard
+		// script removes it once it takes over navigation, so a running
+		// dashboard is never bounced away mid-pass or after [ Stay ].
 		_headForce := s.String() + "<meta http-equiv=\"refresh\" content=\"180; url='/'\">" + _lf + "</head>" + _lf
 		// %FORCE% is left as a placeholder here and substituted per request
 		// by the /force handler with the live forced-pass sequence, so the

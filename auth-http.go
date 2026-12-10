@@ -146,6 +146,7 @@ func getLogoutHandler() http.Handler {
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   authCookieSecure(),
+			SameSite: http.SameSiteStrictMode,
 			MaxAge:   -1,
 		})
 		http.Redirect(r, q, "/", http.StatusSeeOther)
@@ -629,7 +630,19 @@ function authPollLock(){
    // locked: poll every second so the countdown stays live
    restartAuthPoll(1000);
   }else{
-   if(box)box.hidden=true;if(sub)sub.disabled=false;if(nb)nb.textContent='ADMIN LOCKED';
+   if(box)box.hidden=true;if(sub)sub.disabled=false;
+   if(nb){
+    // The page was rendered while a lock was armed: the badge and the
+    // disabled [ Locked Ns ] button are server-rendered and only a reload
+    // restores the [ Authenticate ] button. Skip the reload while the
+    // auth dialog is open so a password typed during the lock is kept.
+    if(nb.textContent&&nb.textContent.indexOf('LOCK')===0){
+     var dg=document.getElementById('auth-dialog');
+     if(dg&&!dg.hidden){nb.textContent='MONITORING';}else{window.location.reload();}
+     return;
+    }
+    nb.textContent='MONITORING';
+   }
    // nothing locked: only push when really needed. Re-check at a slow
    // cadence (and immediately on tab focus) instead of hammering the
    // server once per second from every open client, forever.

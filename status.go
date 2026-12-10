@@ -3,6 +3,7 @@ package opnborg
 import (
 	"html"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,10 +28,18 @@ var _stateSVGReplacer = strings.NewReplacer(
 	_unifi, "",
 )
 
+// _errBoxReplacer strips the error meta box of a previous failed pass. A host
+// that keeps failing re-renders its own tile, so without this the tile grows
+// by one error box per pass and shows stale reasons from earlier passes. The
+// reason is HTML-escaped before it is embedded, so the box holds no nested div
+// and the non-greedy match always stops at the box's closing tags.
+var _errBoxReplacer = regexp.MustCompile(`(?s)<div class="meta-box meta-err">.*?</span></div>`)
+
 // failTile re-renders a stripped status tile with the failure indicator
 // prefixed, preserving whatever meta boxes the tile already carried.
 func failTile(status string) string {
 	status = _stateSVGReplacer.Replace(status)
+	status = _errBoxReplacer.ReplaceAllString(status, "")
 	status = strings.Replace(status, "<div class=\"member-status\"></div>", "", 1)
 	return "<div class=\"member-status\">" + _fail + "</div>" + status
 }

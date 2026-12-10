@@ -565,6 +565,61 @@ func TestLastSumMissingFile(t *testing.T) {
 	}
 }
 
+// TestFlushDisplayWaitsForQueuedLines guards the one-shot exit path: the main
+// loop queues its final log lines and returns, and the process then exits.
+// flushDisplay must not return until the display engine has written every
+// line queued before it, otherwise the tail of the output is dropped.
+func TestFlushDisplayWaitsForQueuedLines(t *testing.T) {
+	saved := displayChan
+	displayChan = make(chan []byte, 20)
+	t.Cleanup(func() { displayChan = saved })
+
+	// stdout is redirected to a file so the engine's output can be counted
+	// once flushDisplay has returned.
+	oldStdout := os.Stdout
+	f, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatalf("temp stdout: %v", err)
+	}
+	os.Stdout = f
+	t.Cleanup(func() { os.Stdout = oldStdout; _ = f.Close() })
+
+	startLog(&OPNCall{AppName: "t"})
+	const queued = 20
+	for i := 0; i < queued; i++ {
+		displayChan <- []byte("queued-line")
+	}
+	flushDisplay()
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	if got := strings.Count(string(data), "queued-line"); got != queued {
+		t.Errorf("stdout holds %d of %d queued lines after flushDisplay returned", got, queued)
+	}
+	if got := len(displayChan); got != 0 {
+		t.Errorf("display engine left %d messages queued", got)
+	}
+}
+
+// TestFlushDisplayGivesUpWithoutEngine guards the exit path against a hang:
+// when no display engine consumes the marker (it is not running, or wedged)
+// flushDisplay must give up instead of blocking the one-shot exit forever.
+func TestFlushDisplayGivesUpWithoutEngine(t *testing.T) {
+	saved := displayChan
+	displayChan = make(chan []byte, 20)
+	t.Cleanup(func() { displayChan = saved })
+
+	start := time.Now()
+	flushDisplay()
+	if waited := time.Since(start); waited < displayFlushTimeout {
+		t.Fatalf("flushDisplay returned after %s without an engine, want the bounded timeout", waited)
+	}
+	if got := len(displayChan); got != 1 {
+		t.Errorf("flush marker should stay queued without an engine, queued = %d", got)
+	}
+}
+
 func TestCheckIntoStoreRotation(t *testing.T) {
 	ensureDisplayDrained(t)
 
@@ -3155,6 +3210,12 @@ func TestDashboardGatherBackupFolderAndGitRepo(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(store, srv, "current.unf"), []byte("unifi2"), 0660); err != nil {
 			t.Fatalf("write current.unf: %v", err)
 		}
+	}
+
+	// A writeAtomic temp file staged in an archive directory (a check-in in
+	// flight) must not count as an archive.
+	if err := os.WriteFile(filepath.Join(store, "fw01.lan", ".archive", "2024", "06", ".store-tmp-123"), []byte("partial"), 0660); err != nil {
+		t.Fatalf("write temp: %v", err)
 	}
 
 	// init git + commit so HEAD is non-empty
@@ -9781,6 +9842,52 @@ func TestLogoutHandlerRedirectIsRootAbsolute(t *testing.T) {
 	}
 }
 
+// TestLogoutCookieCarriesSameSite guards the logout cookie-clearing response:
+// the session cookie is set SameSite=Strict at login, and the deleting cookie
+// must carry the same attribute so a browser applies the deletion under the
+// same rules the login cookie was stored with.
+func TestLogoutCookieCarriesSameSite(t *testing.T) {
+	resetAuthState(t)
+	armTestAuth(t, "pw-123456")
+	rec := httptest.NewRecorder()
+	q := httptest.NewRequest("POST", "/auth/logout", nil)
+	getLogoutHandler().ServeHTTP(rec, q)
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "opnborg_auth" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("logout response must set the session cookie for deletion")
+	}
+	if sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Errorf("logout cookie SameSite = %v, want Strict", sessionCookie.SameSite)
+	}
+}
+
+// TestAuthJSLockExpiryRestoresMonitoring guards the lock-expiry branch of the
+// auth state poller: once a login lockout ends, the nav bar must not keep
+// showing a red lock badge and must re-arm the [ Authenticate ] button. A
+// page rendered during a lock carries the server-rendered [ Locked Ns ]
+// button, so the poller must reload the page when the lock clears (unless
+// the auth dialog is open, which would discard a typed password).
+func TestAuthJSLockExpiryRestoresMonitoring(t *testing.T) {
+	if strings.Contains(_authJS, "nb.textContent='ADMIN LOCKED'") {
+		t.Error("auth poller still stamps the misleading 'ADMIN LOCKED' badge after a lock expires")
+	}
+	for _, want := range []string{
+		"nb.textContent='MONITORING'",
+		"nb.textContent.indexOf('LOCK')===0",
+		"window.location.reload()",
+		"document.getElementById('auth-dialog')",
+	} {
+		if !strings.Contains(_authJS, want) {
+			t.Errorf("auth poller lock-expiry branch missing %q", want)
+		}
+	}
+}
+
 // TestAuditRedirectTargetIsRootAbsolute verifies the approval redirect
 // targets produce root-absolute URLs.
 func TestAuditRedirectTargetIsRootAbsolute(t *testing.T) {
@@ -10483,6 +10590,47 @@ func TestInstallPKGRequestClosesConnection(t *testing.T) {
 	}
 }
 
+// TestInstallPKGEscapesPackageName guards the install URL: the package name
+// arrives from the master appliance's plugin list and is concatenated into
+// the URL path, so a stray "?", "#" or "/" must be percent-encoded rather
+// than silently turning the request into another package name or route.
+func TestInstallPKGEscapesPackageName(t *testing.T) {
+	ensureDisplayDrained(t)
+	var gotURI string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURI = r.RequestURI
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	server := strings.TrimPrefix(srv.URL, "https://")
+	config := &OPNCall{Path: t.TempDir(), Email: "test@opnborg", Key: "key", Secret: "secret"}
+	if err := installPKG(config, server, "os-foo?x=1"); err == nil {
+		t.Fatal("expected an error from the 404 backend")
+	}
+	if !strings.HasSuffix(gotURI, "/os-foo%3Fx=1") {
+		t.Errorf("package name not escaped in the install URL: got %q", gotURI)
+	}
+}
+
+// TestValidHostPort guards the listen-address validation shared by the WebUI
+// and the syslog collector: a value with a colon but no port (or a
+// non-numeric one) used to pass the check and bind a random port that no
+// target can reach.
+func TestValidHostPort(t *testing.T) {
+	valid := []string{"192.168.0.100:5140", "127.0.0.1:6464", "[::1]:5140", ":5140", "opn.lan:5140"}
+	invalid := []string{"0.0.0.0:", "192.168.0.100", "192.168.0.100:http", "192.168.0.100:5140x", "[::1]", "192.168.0.100:0x10"}
+	for _, addr := range valid {
+		if !validHostPort(addr) {
+			t.Errorf("validHostPort(%q) = false, want true", addr)
+		}
+	}
+	for _, addr := range invalid {
+		if validHostPort(addr) {
+			t.Errorf("validHostPort(%q) = true, want false", addr)
+		}
+	}
+}
+
 // TestGetTlsConfVersionKnobs guards the TLS version range handling: the
 // defaults stay pinned to TLS 1.3 without any CipherSuites (Go ignores them
 // for TLS 1.3, and the old TLS-1.3-suite pin would break a TLS 1.2
@@ -10657,6 +10805,39 @@ func TestSetupTLSVersionKnobs(t *testing.T) {
 	}
 }
 
+// TestSetupRejectsPortlessListenAddress guards the listen-address checks: a
+// value with a colon but no port used to pass validation and made the WebUI
+// or the syslog collector bind a random port no target or browser can reach.
+func TestSetupRejectsPortlessListenAddress(t *testing.T) {
+	ensureDisplayDrained(t)
+	for _, k := range []string{"OPN_APIKEY", "OPN_APISECRET", "OPN_TARGETS", "OPN_HTTPD_SERVER", "OPN_RSYSLOG_ENABLE", "OPN_RSYSLOG_SERVER"} {
+		old, had := os.LookupEnv(k)
+		_ = os.Unsetenv(k)
+		t.Cleanup(func() {
+			if had {
+				_ = os.Setenv(k, old)
+			} else {
+				_ = os.Unsetenv(k)
+			}
+		})
+	}
+	withEnv(t, "OPN_APIKEY", "k", true)
+	withEnv(t, "OPN_APISECRET", "s", true)
+	withEnv(t, "OPN_TARGETS", "opn01.lan", true)
+
+	withEnv(t, "OPN_HTTPD_SERVER", "0.0.0.0:", true)
+	if _, err := Setup(); err == nil {
+		t.Error("OPN_HTTPD_SERVER without a port must fail Setup instead of binding a random port")
+	}
+	withEnv(t, "OPN_HTTPD_SERVER", "127.0.0.1:6464", true)
+
+	withEnv(t, "OPN_RSYSLOG_ENABLE", "1", true)
+	withEnv(t, "OPN_RSYSLOG_SERVER", "0.0.0.0:", true)
+	if _, err := Setup(); err == nil {
+		t.Error("OPN_RSYSLOG_SERVER without a port must fail Setup instead of binding a random port")
+	}
+}
+
 // TestNormalizeFingerprintCaseInsensitivePrefix pins the documented
 // case-insensitive handling of the OpenSSH "SHA256:" prefix on
 // OPN_GIT_SSH_HOSTKEY. An operator pasting the fingerprint in lower case (the
@@ -10742,6 +10923,76 @@ func TestRawEnvRecognisesEverySupportedVar(t *testing.T) {
 	// Group-scoped vars are recognised through their prefix family.
 	if unknown := rawEnvUnknown(map[string]string{"OPN_TARGETS_EDGE": "opn01.lan"}); len(unknown) != 0 {
 		t.Errorf("group-scoped target var must be recognised, got %v", unknown)
+	}
+}
+
+// TestConfigDashboardHidesUnknownEnvValues guards the unauthenticated /config
+// page against leaking a mistyped secret: an OPN_* var opnborg does not
+// consume is reported by name only. Its name can be one character away from
+// a real secret var (OPN_API_SECRET for OPN_APISECRET), so the value must
+// never be echoed.
+func TestConfigDashboardHidesUnknownEnvValues(t *testing.T) {
+	const name = "OPN_API_SECRET"
+	const secret = "hunter2-super-secret-value"
+	withEnv(t, name, secret, true)
+	page := renderRawEnvSection()
+	if !strings.Contains(page, name) {
+		t.Fatalf("unknown var %s must still be reported by name", name)
+	}
+	if strings.Contains(page, secret) {
+		t.Error("config dashboard echoed the value of an unrecognised OPN_* var to an unauthenticated page")
+	}
+	if !strings.Contains(page, "set (value hidden)") {
+		t.Error("unknown var must render as hidden, not as an empty or unset value")
+	}
+}
+
+// TestHTTPDReadTimeoutBoundsSlowBody guards the WebUI server against a client
+// that sends its headers and then trickles the request body: the header
+// timeout does not cover the body, so without a whole-request read timeout
+// the handler blocks on the body read while holding its goroutine,
+// connection and file descriptor open. The server must cut such a
+// connection instead of waiting for the body.
+func TestHTTPDReadTimeoutBoundsSlowBody(t *testing.T) {
+	ensureDisplayDrained(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := newHTTPDServer(handler, time.Second)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	go func() { _ = srv.Serve(ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\np")); err != nil {
+		t.Fatalf("write headers: %v", err)
+	}
+	// No further bytes: the 1 s read timeout must close the connection (or
+	// answer with an error status) instead of waiting for the body.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
+	buf := make([]byte, 512)
+	for {
+		n, err := conn.Read(buf)
+		if n > 0 && bytes.Contains(buf[:n], []byte("HTTP/1.1 4")) {
+			return // server rejected the incomplete request
+		}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return // connection closed by the server: bounded
+		}
+		// Read deadline hit without a close or a 4xx: unbounded read.
+		t.Fatalf("slow-body connection still open after %s; read timeout is not enforced", time.Since(start))
 	}
 }
 
@@ -10838,6 +11089,76 @@ func TestSetUnifiStatusDegradedRendersNotice(t *testing.T) {
 	}
 }
 
+// TestFailedTileKeepsSingleErrorBox guards the failed tile against error-meta
+// accumulation: a host that fails on many consecutive passes re-renders its
+// previous tile, so the previous error box must be replaced, not stacked. The
+// stored tile otherwise grows by one box per pass for as long as the outage
+// lasts.
+func TestFailedTileKeepsSingleErrorBox(t *testing.T) {
+	ensureDisplayDrained(t)
+	hiveMutex.Lock()
+	savedHive := hive
+	hive = []string{""}
+	hiveMutex.Unlock()
+	unifiMutex.Lock()
+	savedUnifi := unifiStatus
+	unifiStatus = ""
+	unifiMutex.Unlock()
+	t.Cleanup(func() {
+		hiveMutex.Lock()
+		hive = savedHive
+		hiveMutex.Unlock()
+		unifiMutex.Lock()
+		unifiStatus = savedUnifi
+		unifiMutex.Unlock()
+	})
+
+	const (
+		first  = "[BACKUP][ERROR][FAIL:UNABLE-TO-FETCH-XML] first"
+		latest = "[BACKUP][ERROR][FAIL:XML-STORE-CHECKIN] latest"
+	)
+	cfg := &OPNCall{}
+	for _, notice := range []string{first, first, latest} {
+		setOPNStatus(cfg, "127.0.0.1:1", "", notice, 0, time.Now(), false, false)
+		setUnifiStatus(cfg, "ctrl", "", notice, time.Now(), false, false)
+	}
+
+	for name, got := range map[string]func() string{
+		"opn": func() string {
+			hiveMutex.Lock()
+			defer hiveMutex.Unlock()
+			return hive[0]
+		},
+		"unifi": func() string {
+			unifiMutex.Lock()
+			defer unifiMutex.Unlock()
+			return unifiStatus
+		},
+	} {
+		if n := strings.Count(got(), "meta-box meta-err"); n != 1 {
+			t.Errorf("%s tile: got %d error boxes, want exactly 1: %q", name, n, got())
+		}
+		if !strings.Contains(got(), html.EscapeString(latest)) {
+			t.Errorf("%s tile: latest failure reason missing: %q", name, got())
+		}
+		if strings.Contains(got(), first) {
+			t.Errorf("%s tile: stale failure reason from an earlier pass: %q", name, got())
+		}
+	}
+
+	// A later failure without a reason must not keep showing the stale reason.
+	setOPNStatus(cfg, "127.0.0.1:1", "", "", 0, time.Now(), false, false)
+	hiveMutex.Lock()
+	got := hive[0]
+	hiveMutex.Unlock()
+	if strings.Contains(got, "meta-box meta-err") {
+		t.Errorf("opn tile kept a stale error box after a failure without a reason: %q", got)
+	}
+	if !strings.Contains(got, _fail) {
+		t.Errorf("opn tile lost the failure indicator: %q", got)
+	}
+}
+
 // TestProgressDashboardStatsContract guards the forced-backup dashboard's
 // client-side counters against drifting away from the log lines the daemon
 // actually emits. The per-member start line is debug-only, so server progress
@@ -10862,6 +11183,42 @@ func TestProgressDashboardStatsContract(t *testing.T) {
 	}
 	if strings.Contains(_forceDashboard, `\[BACKUP\]\[START\]\[SERVER\]`) {
 		t.Error("progress dashboard must not count the debug-only per-member start line")
+	}
+}
+
+// TestActionOPNNoChangeLineNotDebugGated guards the daemon side of the
+// progress-dashboard contract: the per-member "[NO-CHANGE]" line is the only
+// terminal line an unchanged server emits and the dashboard counts it to
+// advance "servers done", so it must not sit behind an OPN_DEBUG guard (a
+// gated line leaves the counter and the progress bar stuck at 0 for every
+// unchanged host).
+func TestActionOPNNoChangeLineNotDebugGated(t *testing.T) {
+	src, err := os.ReadFile("actionOPN.go")
+	if err != nil {
+		t.Fatalf("read actionOPN.go: %v", err)
+	}
+	const marker = "[BACKUP][SERVER][NO-CHANGE]"
+	idx := strings.Index(string(src), marker)
+	if idx < 0 {
+		t.Fatalf("actionOPN.go no longer emits %s; update the dashboard contract", marker)
+	}
+	if strings.Contains(string(src[max(idx-80, 0):idx]), "config.Debug {") {
+		t.Error("unchanged-server terminal line is gated behind OPN_DEBUG; the dashboard's servers counter and progress bar cannot advance for unchanged hosts")
+	}
+}
+
+// TestForceDashboardRetiresMetaRefreshFallback guards the forced-backup
+// dashboard against its own no-JS fallback: the page ships a <meta
+// http-equiv="refresh" content="180"> that must only navigate when script is
+// unavailable. With script running it would still fire at 180 s, mid-pass
+// and even after the operator pressed [ Stay ], so the dashboard script must
+// retire the fallback once it takes over navigation.
+func TestForceDashboardRetiresMetaRefreshFallback(t *testing.T) {
+	if !strings.Contains(_forceDashboard, `document.querySelector('meta[http-equiv="refresh" i]')`) {
+		t.Error("force dashboard must look up its no-JS meta refresh fallback")
+	}
+	if !strings.Contains(_forceDashboard, "if(meta)meta.remove();") {
+		t.Error("force dashboard must remove the meta refresh fallback once its script takes over navigation")
 	}
 }
 

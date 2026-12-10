@@ -245,8 +245,11 @@ func srv(config *OPNCall) error {
 			// not armed, so no producer keeps sending to displayChan. The
 			// channel is intentionally not closed (a close would race with
 			// any lingering send from a unifi goroutine that was armed
-			// before the one-shot gate); instead we return immediately and
-			// the process exit terminates the startLog goroutine naturally.
+			// before the one-shot gate). Every line queued above must still
+			// reach stdout before the process exits, so wait for the display
+			// engine to drain them; the engine goroutine ends with the
+			// process.
+			flushDisplay()
 			return nil
 		}
 		<-updateOPN

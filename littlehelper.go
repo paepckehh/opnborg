@@ -3,10 +3,12 @@ package opnborg
 import (
 	"encoding/xml"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 //
@@ -94,6 +96,17 @@ func outSlice(msg []byte, config *OPNCall) {
 // displayChan channel for the display engine
 var displayChan, wg = make(chan []byte, 20), sync.WaitGroup{}
 
+// displayFlushWait holds the channel flushDisplay is waiting on while the
+// display engine works through the queued lines. It is guarded by its
+// mutex; the engine closes it when it handles the empty flush marker.
+var (
+	displayFlushMu   sync.Mutex
+	displayFlushWait chan struct{}
+)
+
+// displayFlushTimeout bounds the one-shot exit wait for the display engine.
+const displayFlushTimeout = 2 * time.Second
+
 // _cfg is the package-level handle on the live OPNCall config, captured when
 // the httpd arms so the WebUI render path (which has no config parameter) can
 // reach the storage path and git settings for the dashboard panels.
@@ -103,10 +116,52 @@ var _cfg *OPNCall
 func startLog(config *OPNCall) {
 	go func() {
 		for msg := range displayChan {
+			// An empty message is the flush marker, not a log line: the engine
+			// handles messages in order, so closing the wait channel here
+			// proves every line queued before the marker was written.
+			if len(msg) == 0 {
+				displayFlushMu.Lock()
+				wait := displayFlushWait
+				displayFlushWait = nil
+				displayFlushMu.Unlock()
+				if wait != nil {
+					close(wait)
+				}
+				continue
+			}
 			appendProgress(msg)
 			outSlice(msg, config)
 		}
 	}()
+}
+
+// flushDisplay waits until the display engine has written every line queued
+// before the call. One-shot mode returns from its main loop right after
+// queueing the final lines and the process then exits, which would otherwise
+// race the engine goroutine and drop the tail of the output. It gives up
+// after displayFlushTimeout so a missing or wedged engine can never hang the
+// exit.
+func flushDisplay() {
+	displayFlushMu.Lock()
+	if displayFlushWait != nil {
+		displayFlushMu.Unlock()
+		return
+	}
+	wait := make(chan struct{})
+	displayFlushWait = wait
+	displayFlushMu.Unlock()
+	displayChan <- []byte{}
+	// wait on the local handle: the engine nils the global when it closes
+	// the channel, so selecting on the global would race a nil channel.
+	select {
+	case <-wait:
+	case <-time.After(displayFlushTimeout):
+		displayFlushMu.Lock()
+		if displayFlushWait == wait {
+			displayFlushWait = nil
+		}
+		displayFlushMu.Unlock()
+	}
 }
 
 //
@@ -165,4 +220,21 @@ func padMonth(in string) string {
 		return "0" + in
 	}
 	return in
+}
+
+// validHostPort reports whether addr is an explicit host:port listen address.
+// A missing port ("0.0.0.0") would make the listener bind a random port, so
+// the port must be present and numeric. An empty host (":5140") is valid: it
+// binds every interface.
+func validHostPort(addr string) bool {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

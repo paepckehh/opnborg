@@ -63,9 +63,10 @@ func actionOPN(server, tag string, config *OPNCall, id int, wg *sync.WaitGroup) 
 	sum := sha256.Sum256(serverXML)
 	last := lastSum(config, server)
 	if sum == last {
-		if config.Debug {
-			displayChan <- []byte("[BACKUP][SERVER][NO-CHANGE] " + server)
-		}
+		// This is the per-member terminal line of an unchanged pass: the
+		// forced-backup dashboard counts it to advance "servers done", so it
+		// must be emitted at default verbosity.
+		displayChan <- []byte("[BACKUP][SERVER][NO-CHANGE] " + server)
 		setOPNStatus(config, server, tag, notice, id, ts, degraded, true)
 		return
 	}

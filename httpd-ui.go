@@ -265,6 +265,12 @@ const (
     finish('[ backup timed out ]');
   }
   function armTimeout(){if(timeoutID)clearTimeout(timeoutID);timeoutID=setTimeout(onTimeout,MAX_WAIT_MS);}
+  // The page ships a <meta http-equiv="refresh"> as a no-JS fallback. With
+  // script running it would otherwise still fire at 180 s: mid-pass, and
+  // even after the operator pressed [ Stay ]. This script owns navigation
+  // from here on, so retire the fallback.
+  const meta=document.querySelector('meta[http-equiv="refresh" i]');
+  if(meta)meta.remove();
   armTimeout();
   poll();
 })();

@@ -492,3 +492,98 @@ still open). Full suite re-run green after the changes.
 
 *No code was changed during this hunt; build/vet/test/race baseline above is unchanged
 by this report.* (Superseded by the implementation pass: see *Implementation Status*.)
+---
+
+# Bug Hunt Report — 2026-12-10 (second hunt)
+
+- **Date:** 2026-12-10
+- **Commit audited:** `bc9c3bc` ("Fix verified bug-hunt findings: connection hygiene, auth-state guard, dead code")
+- **Scope:** whole module, five category lenses (auth/HTTP access control, store/git/ledger,
+  concurrency/lifecycle, network transport/integrations, WebUI rendering). Each lens ran as an
+  independent read-only hunt; every reported finding was re-verified against the code and its
+  callers before a fix was implemented. The concurrency lens agent returned no usable report;
+  its scope (main loop, tick channels, log engine, status globals) was re-audited inline.
+- **Baseline:** `go build ./...`, `go vet ./...` and `go test -count=1 ./...` all pass at `bc9c3bc`.
+- **Policy:** only verified bugs were fixed; each fix carries a regression test that fails on the
+  old code and passes on the new (proven by stashing the fix and re-running each test). Findings
+  that are design trade-offs, unproven, or disproved are reported below and were **not** changed.
+
+## Verified and fixed (11)
+
+| # | Area | Bug | Fix + test |
+|---|------|-----|------------|
+| B1 | status.go | A failed hive/Unifi tile **stacked one error meta box per failed pass** (`failTile` never removed the previous box): after N failing passes the index page carried N identical "Error" boxes and stale reasons from earlier passes; unbounded growth for as long as an outage lasts | `failTile` strips the previous `meta-box meta-err` before the caller appends the new one (`status.go`). Test: `TestFailedTileKeepsSingleErrorBox` (fails on old code) |
+| B2 | actionOPN.go | The **only terminal line an unchanged server emits was `OPN_DEBUG`-gated**, so the forced-backup dashboard's "servers done" counter and progress bar never advanced for unchanged hosts — contradicting the documented per-member-line contract (AGENTS.md) and `TestProgressDashboardStatsContract` | Line emitted at default verbosity (`actionOPN.go`). Test: `TestActionOPNNoChangeLineNotDebugGated` |
+| B3 | httpd-ui.go / setup.go | The progress page's **180 s `<meta http-equiv="refresh">` fired even with JS running**: mid-pass (a forced pass can hold a model-assisted commit for many minutes) and even after the operator pressed `[ Stay ]`, bouncing them to `/` | The dashboard script removes the fallback meta once it takes over navigation (kept as the no-JS fallback). Test: `TestForceDashboardRetiresMetaRefreshFallback` |
+| B4 | config-dashboard.go | **Unrecognised `OPN_*` vars were echoed raw** on the unauthenticated `/config` page — a typo'd secret name (`OPN_API_SECRET` for `OPN_APISECRET`) leaked its value to any monitoring client | Unknown vars render name-only as "set (value hidden)". Test: `TestConfigDashboardHidesUnknownEnvValues` |
+| B5 | srvHttpd.go | The WebUI server **never timed out a slow request body**: `IdleTimeout` does not apply while a handler reads the body, so a trickling unauthenticated POST held its goroutine, fd (and the shared Argon2 login lane) open indefinitely — the "can never pin the daemon's fds" comment was wrong | `ReadTimeout: 30 s` via the new `newHTTPDServer` factory (`WriteTimeout` stays unset: `/progress` streams). Test: `TestHTTPDReadTimeoutBoundsSlowBody` (a real slow-body client; fails on old code) |
+| B6 | auth-http.go | The **logout cookie-clearing response lacked `SameSite=Strict`** (login carries it), so browsers applied the deletion under different rules than the stored cookie | Attribute added. Test: `TestLogoutCookieCarriesSameSite` |
+| B7 | auth-http.go | After a login lock expired with the page open, the nav bar kept showing **"ADMIN LOCKED"** and the `[ Locked Ns ]` button stayed disabled — stale and misleading (the session is monitoring mode) | Poller restores `MONITORING`, and reloads the page when the lock clears so the server re-renders `[ Authenticate ]` (skipped while the auth dialog is open, to keep a typed password). Test: `TestAuthJSLockExpiryRestoresMonitoring` |
+| B8 | transport.go | `installPKG` **concatenated the plugin name into the URL path unescaped**; a stray `?`/`#`/`/` from the master's plugin list would install a different package or hit another route, still reported as success | `url.PathEscape(pkg)`. Test: `TestInstallPKGEscapesPackageName` |
+| B9 | setup.go | `OPN_HTTPD_SERVER` / `OPN_RSYSLOG_SERVER` validation only counted colons, so **`:port`-less values (e.g. `0.0.0.0:`) bound a random port** no target or browser could reach; the syslog collector then failed its client-config check on every pass | New `validHostPort` (host optional, numeric port required) used for both vars. Tests: `TestValidHostPort`, `TestSetupRejectsPortlessListenAddress` |
+| B10 | littlehelper.go / srv.go | In one-shot mode (`OPN_NODAEMON`) the main loop **queued its final lines and returned with no handshake** to the display engine; the process exit could drop the tail of the output (commit hash, `[CHANGES-DETECTED]...`) | `flushDisplay()`: an empty sentinel message makes the engine (which handles messages in order) close a wait channel; bounded by a 2 s timeout so a missing/wedged engine can never hang the exit. Tests: `TestFlushDisplayWaitsForQueuedLines`, `TestFlushDisplayGivesUpWithoutEngine` |
+| B11 | dashboard.go | `gatherBackupFolder` **counted in-flight `writeAtomic` temp files** (`.store-tmp-*`, staged inside `.archive/`) as archives, so the dashboard could show one extra archive and inflated byte count during a check-in | Temp names excluded from the tally. Test: extended `TestDashboardGatherBackupFolderAndGitRepo` |
+
+### Note on B10's first implementation
+
+The initial `flushDisplay` waited on the *global* `displayFlushWait` inside its `select`, but the
+engine nils that global when it closes the channel — a classic nil-channel race that made every
+flush time out. The regression test caught it (marker consumed, channel never fired); the wait now
+holds the local channel captured under the mutex.
+
+## Reported only (design trade-offs, unproven, or low value — no code change)
+
+- **Session TTL vs cookie Max-Age (auth):** the server slides the 12 h session, but browsers honour
+  the cookie's absolute `Max-Age=43200` from login, so an active admin is logged out exactly 12 h
+  after login; the server-side map entry then lingers until logout/restart. Fix (drop `MaxAge`,
+  lazy-prune expired sessions) changes browser-restart semantics; left as a documented trade-off.
+- **Download buttons keyed to a process-global `adminEnabled` (status.go):** rendered unlocked for an
+  unauthenticated viewer while *any* session is admin. Not a bypass — `requireAdminFiles` re-checks
+  per request — but the button/UI state can mislead. Fixing requires threading per-request admin
+  state through ~18 render call sites; left as reported.
+- **First progress poll replays history (httpd-ui.go):** `since=0` plus the 512-line ring means the
+  first poll after `/force` counts error lines from a *previous* pass until `busy` flips. Reported;
+  a `since` seeded from the ring's current seq at page render would fix it.
+- **No fsync on backup store writes (store.go):** a power loss between the `sha256.db` append and
+  the archive rename could orphan a payload the hash log claims exists. Reported; fix costs write
+  latency per check-in and was not taken.
+- **Ledger-verify failure still pushes one tick later (git.go):** `gitCheckIn` skips `gitPush` only
+  for the tick that found the leaked commit; the next tick pushes unconditionally (upstream
+  configured), publishing the tainted commit. Requires a "tainted HEAD" latch or branch reset —
+  a behaviour change to the reconcile logic; reported, not changed.
+- **Worktree status cost per commit (git.go):** staging N files runs the full `wtree.Status()` N+1
+  times (go-git `Add` without `SkipStatus`); quadratic in changed files. `AddWithOptions{SkipStatus:
+  true}` is drop-in for adds but the delete path relies on the internal status; reported only.
+- **Dashboard render cost (dashboard.go):** every unauthenticated `GET /` walks the whole store,
+  opens the repo twice, runs `wtree.Status()` and walks up to 50k commits twice when local/upstream
+  diverge — a cheap CPU/IO amplifier for a refresh loop. By design (freshness over caching);
+  reported.
+- **CSRF logout edge:** `SameSite=Strict` now also on the clearing cookie (B6) largely closes it.
+- **Unvalidated full-file diffs to the model endpoint (ollama.go):** files ≤16 KiB are sent whole,
+  secrets included, to `OPENAPI_DESC_URL` / Ollama. Documented as a privacy consideration.
+- **Aged rsyslog config fields:** `checkRSysLogConfig` compares only host/port; level/facility/
+  program/certificate/UUID drift is not reconciled. Appears deliberate.
+
+## Disproved during verification (not a bug)
+
+- **"Nested store opens the parent git repo"** (store/git lens): go-git v5.19.4's `PlainOpen`
+  defaults `DetectDotGit` to **false** — it does *not* walk parent directories — so a store inside
+  another worktree always gets its own repository. A reproduction (`TestZZNestProbe`) confirmed
+  `.git` is created inside the store and the parent repo is untouched. The speculative
+  `PlainOpenWithOptions` change and its test were **reverted**.
+- One leftover artifact of the previous hunt (`zz_throwaway_verify_test.go`, untracked) reproduced
+  B1 before the fix and was removed once the real regression test (`TestFailedTileKeepsSingleErrorBox`)
+  landed.
+
+## Side-effect checks
+
+- `go build ./...`, `go vet ./...`, `gofmt -l .` clean; full `go test -count=1 ./...` green (~80 s
+  with the new tests) before commit.
+- All existing contract tests still pass: `TestProgressDashboardStatsContract`, ledger
+  never-committed suite, `TestAuthJSDefinesLoginHelpers`, `TestHiveIndexRefreshIsIdleAware`,
+  `TestWebUILowResourceBudget`, `TestCheckIntoStoreRotation`, `TestCheckIntoStoreArchiveNameCollision`,
+  `TestRawEnvRecognisesEverySupportedVar`, `TestSourceRepoTracksNoLedger` (the store-repo boundary
+  change was reverted before release).
+- No behaviour change intended beyond the fixes: `/force` stays open, `/progress` stays open in
+  monitoring mode, `OPN_*` presence-based booleans untouched, httpd/rsyslog default listeners
+  unchanged (`127.0.0.1:6464` etc. all carry a port).

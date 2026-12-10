@@ -124,8 +124,9 @@ func gatherBackupFolder(config *OPNCall, d *dashboardStats) {
 			}
 			return nil
 		}
-		// an archive entry lives under a <server>/.archive/... subtree
-		if strings.Contains(filepath.ToSlash(path), "/"+_archive+"/") {
+		// an archive entry lives under a <server>/.archive/... subtree; a
+		// writeAtomic temp file is staged there too but is never an archive
+		if strings.Contains(filepath.ToSlash(path), "/"+_archive+"/") && !strings.HasPrefix(info.Name(), ".store-tmp-") {
 			d.archives++
 			if strings.HasSuffix(info.Name(), ".unf") {
 				d.unifiArchives++

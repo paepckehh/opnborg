@@ -8,6 +8,27 @@ import (
 	"time"
 )
 
+// _httpdReadTimeout bounds the whole request read, body included. The
+// header timeout alone does not cover a client that sends its headers and
+// then trickles the body: the handler blocks in the body read while holding
+// its goroutine, connection and file descriptor open. The WebUI only
+// accepts small forms, so a generous limit costs nothing. WriteTimeout is
+// left unset because the progress dashboard streams.
+const _httpdReadTimeout = 30 * time.Second
+
+// newHTTPDServer builds the WebUI server around the given handler.
+// Header-read, whole-request-read and idle timeouts bound slow/malicious
+// clients so a Slowloris-style connection can never pin the daemon's file
+// descriptors.
+func newHTTPDServer(handler http.Handler, readTimeout time.Duration) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
 // httpd spinup the http internal web server
 func startWeb(c *OPNCall) {
 
@@ -61,13 +82,7 @@ func startWeb(c *OPNCall) {
 	mux.Handle("/auth-hash", getAuthHashHandler())
 	mux.Handle("/favicon.ico", getFavIconHandler())
 
-	// httpsrv. Header-read and idle timeouts bound slow/malicious clients so
-	// a Slowloris-style connection can never pin the daemon's file descriptors.
-	httpsrv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
+	httpsrv := newHTTPDServer(mux, _httpdReadTimeout)
 
 	// info
 	displayChan <- []byte("[HTTPD-SRV][SPIN-UP-SERVER] " + c.Httpd.Server)

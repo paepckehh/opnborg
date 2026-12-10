@@ -117,7 +117,10 @@ func installPKG(config *OPNCall, server, pkg string) error {
 	}
 
 	// parse & assemble target url
-	targetURL := "https://" + server + _apiInstallPKG + pkg
+	// The name comes from the master appliance's plugin list; escape it so
+	// a stray "?", "#" or "/" cannot turn the request into a different
+	// package name or route.
+	targetURL := "https://" + server + _apiInstallPKG + url.PathEscape(pkg)
 	if _, err := url.Parse(targetURL); err != nil {
 		return errors.New("[INSTALL-PKG][UNABLE-TO-PARSE-TARGET-URL]" + targetURL + " " + err.Error())
 	}
