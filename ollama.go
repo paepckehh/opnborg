@@ -240,8 +240,15 @@ func ollamaPrompt(servers []string, diff string) string {
 	if len(servers) > 0 {
 		serverLine = strings.Join(servers, ", ")
 	}
+	return _ollamaSystemPrompt + "\n\n" + ollamaDiffPayload(serverLine, diff)
+}
+
+// ollamaDiffPayload wraps the diff payload of the model prompt. It carries no
+// instructions, so the OpenAI path can send it as the user message next to
+// the system prompt instead of repeating the system prompt twice.
+func ollamaDiffPayload(serverLine, diff string) string {
 	diff = truncateLines(diff, _ollamaMaxDiffLines)
-	return _ollamaSystemPrompt + "\n\nAffected server(s): " + serverLine + "\n\n--- BEGIN DIFF ---\n" + diff + "\n--- END DIFF ---\n"
+	return "Affected server(s): " + serverLine + "\n\n--- BEGIN DIFF ---\n" + diff + "\n--- END DIFF ---\n"
 }
 
 // extractServersFromStatus returns the deduplicated, sorted list of server
@@ -342,6 +349,7 @@ func ollamaGenerateWithRetry(config *OPNCall, prompt string) (string, error) {
 // Progress is logged at each step (sending, waiting, response received) via
 // displayChan so an operator can follow the flow in the daemon log.
 func openaiGenerate(config *OPNCall, prompt string) (string, error) {
+	prompt = strings.TrimPrefix(strings.TrimPrefix(prompt, _ollamaSystemPrompt), "\n\n")
 	endpoint := strings.TrimRight(config.OpenAI.URL, "/") + _openaiChatCompletionsPath
 	displayChan <- fmt.Appendf(nil, "[OPENAI][SEND] POST %s model=%s prompt=%d bytes", endpoint, config.OpenAI.Model, len(prompt))
 	body, err := json.Marshal(openaiChatRequest{
@@ -887,6 +895,7 @@ func gitDiffText(repo *git.Repository, wtree *git.Worktree) (string, error) {
 				// a misleading "removed config X" commit message for a file that
 				// is actually intact.
 				displayChan <- []byte("[OLLAMA][DIFF][SKIP-UNREADABLE] " + pth + " " + err.Error())
+				continue
 			}
 		}
 		diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{

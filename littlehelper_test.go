@@ -8521,42 +8521,24 @@ func authCheckPasswordWithCredentials(t *testing.T, password string) (string, ti
 
 func TestDownloadButtonGatedByAuthMode(t *testing.T) {
 	resetAuthState(t)
-	// no credentials configured: downloads are locked — sensitive config
-	// files must never be accessible from an unauthenticated monitoring
-	// session even when no credentials are configured.
-	got := renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
-	if strings.Contains(got, "<a href=") {
-		t.Errorf("download button must not be an active link when no credentials configured: %q", got)
-	}
-	if !strings.Contains(got, "dl-locked") {
+	// the cached tile always carries the active link; the per-request gate
+	// (TestDownloadLinksGatedPerRequest) locks it for non-admin sessions.
+	got := gateDownloadLinks(renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]"), false)
+	if strings.Contains(got, "<a href=") || !strings.Contains(got, "dl-locked") || !strings.Contains(got, "showAuthInfoDialog") {
 		t.Errorf("download button must be locked without credentials: %q", got)
 	}
-	if !strings.Contains(got, "showAuthInfoDialog") {
-		t.Errorf("locked download button must open auth info dialog: %q", got)
-	}
 
-	// credentials armed, monitoring mode: locked
 	armTestAuth(t, "pw-123456")
 	adminEnabled.Store(false)
-	got = renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
-	if strings.Contains(got, "<a href=") {
-		t.Errorf("download button must not be an active link in monitoring mode with credentials armed: %q", got)
-	}
-	if !strings.Contains(got, "dl-locked") {
+	got = gateDownloadLinks(renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]"), false)
+	if strings.Contains(got, "<a href=") || !strings.Contains(got, "dl-locked") || !strings.Contains(got, "showAuthInfoDialog") {
 		t.Errorf("download button must be locked in monitoring mode: %q", got)
 	}
-	if !strings.Contains(got, "showAuthInfoDialog") {
-		t.Errorf("locked download button must open auth info dialog: %q", got)
-	}
 
-	// admin mode: active link
 	adminEnabled.Store(true)
-	got2 := renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
-	if !strings.Contains(got2, "<a href=") {
+	got2 := gateDownloadLinks(renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]"), true)
+	if !strings.Contains(got2, "<a ") || strings.Contains(got2, "dl-locked") {
 		t.Errorf("admin mode download button must be an active link: %q", got2)
-	}
-	if strings.Contains(got2, "dl-locked") {
-		t.Errorf("admin mode download button must not be locked: %q", got2)
 	}
 }
 
@@ -9393,42 +9375,19 @@ func TestConfigFilesNeverAccessibleWithoutAdminSession(t *testing.T) {
 		}
 	}
 
-	// ---- sub-test 2: renderDownloadButton ----
+	// ---- sub-test 2: renderDownloadButton + per-request gate ----
+	// The cached tile always carries the active link; gateDownloadLinks
+	// decides per request whether the session may see it.
 
 	// 2a. no credentials → locked button, no <a href>
 	resetAuthState(t)
-	{
-		got := renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
+	for _, label := range []string{"./files/fw01.lan/current.xml", "./files/unifi/current.unf", "./files/fw01.lan/.archive/2025/01/snap.xml"} {
+		got := gateDownloadLinks(renderDownloadButton(label, "[file]"), false)
 		if strings.Contains(got, "<a href=") {
 			t.Errorf("[no-creds] download button must not be an active link: %q", got)
 		}
-		if !strings.Contains(got, "dl-locked") {
+		if !strings.Contains(got, "dl-locked") || !strings.Contains(got, "showAuthInfoDialog") {
 			t.Errorf("[no-creds] download button must be locked: %q", got)
-		}
-		if !strings.Contains(got, "showAuthInfoDialog") {
-			t.Errorf("[no-creds] locked button must open auth info dialog: %q", got)
-		}
-	}
-
-	// 2b. no credentials → current.unf locked too
-	{
-		got := renderDownloadButton("./files/unifi/current.unf", "[current.unf]")
-		if strings.Contains(got, "<a href=") {
-			t.Errorf("[no-creds] current.unf download button must not be active: %q", got)
-		}
-		if !strings.Contains(got, "dl-locked") {
-			t.Errorf("[no-creds] current.unf download button must be locked: %q", got)
-		}
-	}
-
-	// 2c. no credentials → archive button locked too
-	{
-		got := renderDownloadButton("./files/fw01.lan/.archive/2025/01/snap.xml", "[archive]")
-		if strings.Contains(got, "<a href=") {
-			t.Errorf("[no-creds] archive download button must not be active: %q", got)
-		}
-		if !strings.Contains(got, "dl-locked") {
-			t.Errorf("[no-creds] archive download button must be locked: %q", got)
 		}
 	}
 
@@ -9436,11 +9395,8 @@ func TestConfigFilesNeverAccessibleWithoutAdminSession(t *testing.T) {
 	armTestAuth(t, "pw-123456")
 	adminEnabled.Store(false)
 	{
-		got := renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
-		if strings.Contains(got, "<a href=") {
-			t.Errorf("[armed-monitoring] download button must not be active: %q", got)
-		}
-		if !strings.Contains(got, "dl-locked") {
+		got := gateDownloadLinks(renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]"), false)
+		if strings.Contains(got, "<a href=") || !strings.Contains(got, "dl-locked") {
 			t.Errorf("[armed-monitoring] download button must be locked: %q", got)
 		}
 	}
@@ -9448,12 +9404,9 @@ func TestConfigFilesNeverAccessibleWithoutAdminSession(t *testing.T) {
 	// 2e. admin mode → active link
 	adminEnabled.Store(true)
 	{
-		got := renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]")
-		if !strings.Contains(got, "<a href=") {
+		got := gateDownloadLinks(renderDownloadButton("./files/fw01.lan/current.xml", "[current.xml]"), true)
+		if !strings.Contains(got, "<a ") || strings.Contains(got, "dl-locked") {
 			t.Errorf("[admin] download button must be an active link: %q", got)
-		}
-		if strings.Contains(got, "dl-locked") {
-			t.Errorf("[admin] download button must not be locked: %q", got)
 		}
 	}
 
@@ -10881,6 +10834,14 @@ func TestConfigDashboardNeverEchoesMongoDBURICredentials(t *testing.T) {
 	if got := renderUnifiPanel(cfg); strings.Contains(got, password) {
 		t.Errorf("Unifi panel leaked the MongoDB password: %q", got)
 	}
+	if got := renderGitPanel(cfg); strings.Contains(got, "tok-git") {
+		t.Errorf("git panel leaked an upstream URL token: %q", got)
+	}
+	cfg.Git.Upstream = "https://user:tok-git@host.example/repo.git"
+	if got := renderGitPanel(cfg); !strings.Contains(got, "redacted") || strings.Contains(got, "tok-git") {
+		t.Errorf("git panel must redact upstream URL credentials: %q", got)
+	}
+
 	// A credential-free URI stays readable so the panel remains useful.
 	plain, err := url.Parse("mongodb://127.0.0.1:27117")
 	if err != nil {
@@ -11631,5 +11592,241 @@ func TestListenRetrySoftFailsAndRecovers(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Errorf("listenRetry attempts = %d, want 3 (two failing, one bound)", calls.Load())
+	}
+}
+
+// TestAdminEnabledClearsWhenLastSessionExpiresUnseen pins that adminEnabled
+// follows the last live session even when its cookie is never presented again.
+func TestAdminEnabledClearsWhenLastSessionExpiresUnseen(t *testing.T) {
+	savedSessions, savedFlag := auth.sessions, adminEnabled.Load()
+	t.Cleanup(func() {
+		auth.mu.Lock()
+		auth.sessions = savedSessions
+		adminEnabled.Store(savedFlag)
+		auth.mu.Unlock()
+	})
+	auth.sessions = make(map[string]time.Time)
+	auth.sessions["gone"] = time.Now().Add(-time.Minute)
+	adminEnabled.Store(true)
+	req, _ := http.NewRequest(http.MethodGet, "/", nil)
+	if authIsAdmin(req) {
+		t.Fatal("request without a cookie must not be admin")
+	}
+	if adminEnabled.Load() {
+		t.Fatal("adminEnabled must clear once the last session expired")
+	}
+}
+
+// TestClientCAWithoutServerCertIsRejected pins that a client CA without a
+// server cert pair is refused instead of silently serving plain HTTP.
+func TestClientCAWithoutServerCertIsRejected(t *testing.T) {
+	cfg := &OPNCall{Path: t.TempDir()}
+	cfg.Httpd.CAClient = filepath.Join(t.TempDir(), "ca.pem")
+	if _, err := getHTTPTLS(cfg); err == nil {
+		t.Fatal("OPN_HTTPD_CACLIENT without a server cert pair must fail instead of falling back to plain HTTP")
+	}
+}
+
+// TestMonitoringModeHidesPerformerFromDiff pins that the admin account named
+// in a config revision block is not disclosed to a monitoring session.
+func TestMonitoringModeHidesPerformerFromDiff(t *testing.T) {
+	diff := "<revision>\n<username>alice</username>\n</revision>"
+	c := auditCommit{hash: "abc1234", message: "changed firewall rule", diff: diff, additions: 1, deletions: 0}
+	locked := renderAuditCommits([]auditCommit{c}, "24h", false)
+	if strings.Contains(locked, "change-performed-by") || strings.Contains(locked, "alice") {
+		t.Fatalf("monitoring mode leaked the performer identity: %s", locked)
+	}
+	unlocked := renderAuditCommits([]auditCommit{c}, "24h", true)
+	if !strings.Contains(unlocked, "change-performed-by: alice") {
+		t.Fatalf("admin mode must still surface the performer: %s", unlocked)
+	}
+}
+
+// TestCheckIntoStoreArchiveDirMatchesUTCTimestamp pins that the archive
+// directory is derived from the same UTC date as the archive file name.
+func TestCheckIntoStoreArchiveDirMatchesUTCTimestamp(t *testing.T) {
+	cfg := &OPNCall{Path: t.TempDir()}
+	ts := time.Date(2026, 12, 1, 0, 30, 0, 0, time.FixedZone("test", 2*3600))
+	if err := checkIntoStore(cfg, "fw01.lan", "xml", []byte("<opnsense/>"), ts, [32]byte{}); err != nil {
+		t.Fatalf("checkIntoStore: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cfg.Path, "fw01.lan", _archive, "2026", "11"))
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "20261130T223000.000Z-") {
+		t.Fatalf("archive must be filed under the UTC month with a UTC name: %v %v", entries, err)
+	}
+}
+
+// TestConcurrentCheckIntoStoreSameServer pins that duplicate targets sharing
+// one server directory rotate the pointers without losing CONFIG-LAST.
+func TestConcurrentCheckIntoStoreSameServer(t *testing.T) {
+	cfg := &OPNCall{Path: t.TempDir()}
+	ts := time.Now()
+	for i := range 2 {
+		if err := checkIntoStore(cfg, "fw01.lan", "xml", []byte(fmt.Sprintf("<opnsense n=%d/>", i)), ts.Add(time.Duration(i)*time.Second), [32]byte{}); err != nil {
+			t.Fatalf("checkIntoStore: %v", err)
+		}
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = checkIntoStore(cfg, "fw01.lan", "xml", []byte("<opnsense x/>"), ts.Add(time.Duration(50+i)*time.Second), [32]byte{})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, link := range []string{_current, _last} {
+		if _, err := os.Stat(filepath.Join(cfg.Path, "fw01.lan", link)); err != nil {
+			t.Fatalf("%s must survive concurrent check-ins: %v", link, err)
+		}
+	}
+}
+
+// TestSetOPNStatusArchiveLinkMatchesUTCStore pins that the [archive] link is
+// filed under the same UTC month as the archive itself: a pass shortly after
+// local midnight in a zone ahead of UTC already belongs to the previous UTC
+// month, where checkIntoStore puts the file.
+func TestSetOPNStatusArchiveLinkMatchesUTCStore(t *testing.T) {
+	ensureDisplayDrained(t)
+	hiveMutex.Lock()
+	saved := hive
+	hive = []string{""}
+	hiveMutex.Unlock()
+	t.Cleanup(func() {
+		hiveMutex.Lock()
+		hive = saved
+		hiveMutex.Unlock()
+	})
+	ts := time.Date(2026, 12, 1, 0, 30, 0, 0, time.FixedZone("test", 2*3600))
+	adminEnabled.Store(true)
+	t.Cleanup(func() { adminEnabled.Store(false) })
+	setOPNStatus(&OPNCall{}, "fw01.lan", "", "", 0, ts, false, true)
+	hiveMutex.Lock()
+	got := hive[0]
+	hiveMutex.Unlock()
+	const want = ".archive" + string(filepath.Separator) + "2026" + string(filepath.Separator) + "11"
+	if !strings.Contains(got, want) {
+		t.Errorf("archive link must point at the UTC month %q: %q", want, got)
+	}
+}
+
+// TestNetTargetHostBracketedIPv6WithoutPort pins that a bracketed IPv6 literal
+// with no port suffix is treated as a literal, not as a DNS name: otherwise it
+// would gate the WebUI and syslog listener behind a lookup that never resolves.
+func TestNetTargetHostBracketedIPv6WithoutPort(t *testing.T) {
+	got, ok := netTargetHost("[2001:db8::1]")
+	if !ok || got != "2001:db8::1" {
+		t.Errorf("netTargetHost([2001:db8::1]) = %q, %v, want 2001:db8::1, true", got, ok)
+	}
+}
+
+// TestOpenAISystemPromptSentOnce pins that the OpenAI-compatible request
+// carries the system prompt exactly once: the user message is only the diff
+// payload, not a second copy of the instructions.
+func TestOpenAISystemPromptSentOnce(t *testing.T) {
+	ensureDisplayDrained(t)
+	prompt := ollamaPrompt([]string{"fw01.lan"}, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b")
+	payload := strings.TrimPrefix(strings.TrimPrefix(prompt, _ollamaSystemPrompt), "\n\n")
+	if strings.Contains(payload, _ollamaSystemPrompt) || strings.Count(prompt, "Affected server(s)") != 1 {
+		t.Errorf("prompt must carry the system prompt and the server line once: %q", prompt)
+	}
+	if !strings.Contains(payload, "--- BEGIN DIFF ---") || !strings.HasSuffix(payload, "--- END DIFF ---\n") {
+		t.Errorf("diff payload lost its framing: %q", payload)
+	}
+}
+
+// TestApprovalDBMigrateKeepsLegacyRowsOverEmptyShell pins that a legacy root
+// ledger holding approvals is moved into .db even when an empty .db ledger
+// was already created before the migration ran. Deleting the legacy file
+// there would silently drop every recorded approval.
+func TestApprovalDBMigrateKeepsLegacyRowsOverEmptyShell(t *testing.T) {
+	ensureDisplayDrained(t)
+	legacy := t.TempDir()
+	db, err := approvalDBOpen(legacy)
+	if err != nil {
+		t.Fatalf("open legacy store: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO approval (commit_hash, approved, severity, commit_subject) VALUES ('abc', 1, 'high', 'kept')`); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	approvalClose()
+
+	store := t.TempDir()
+	for _, name := range []string{"approval.db", "approval.db-wal", "approval.db-shm"} {
+		data, err := os.ReadFile(filepath.Join(legacy, _approvalDBDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(store, name), data, 0660); err != nil {
+			t.Fatalf("write root %s: %v", name, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(store, _approvalDBDir), 0770); err != nil {
+		t.Fatalf("mkdir .db: %v", err)
+	}
+	if _, err := approvalDBOpen(store); err != nil {
+		t.Fatalf("open empty shell: %v", err)
+	}
+	approvalClose()
+
+	if err := approvalDBMigrate(store); err != nil {
+		t.Fatalf("approvalDBMigrate: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "approval.db")); err == nil {
+		t.Error("legacy root approval.db must be removed")
+	}
+	db, err = approvalDBHandle(store)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	var approved int
+	if err := db.QueryRow(`SELECT approved FROM approval WHERE commit_hash = 'abc'`).Scan(&approved); err != nil {
+		t.Fatalf("legacy approval row was lost: %v", err)
+	}
+	if approved != 1 {
+		t.Errorf("approved = %d, want 1", approved)
+	}
+}
+
+// TestDownloadLinksGatedPerRequest pins that the download buttons in a cached
+// hive tile follow the requesting session, not the admin state at the time
+// the last backup pass rendered the tile.
+func TestDownloadLinksGatedPerRequest(t *testing.T) {
+	resetAuthState(t)
+	tile := "<div><span class=\"member-links member-links-backup\">" + renderDownloadButton("/files/fw01.lan/current.xml", "[current.xml]") + "</span></div>"
+	if strings.Contains(tile, "dl-locked") {
+		t.Fatalf("cached tile must keep the active link for the gate to lock: %q", tile)
+	}
+	armTestAuth(t, "pw-123456")
+	for _, tc := range []struct {
+		name    string
+		isAdmin bool
+	}{
+		{"monitoring session", false},
+		{"admin session", true},
+	} {
+		locked := gateDownloadLinks(tile, tc.isAdmin)
+		if strings.Contains(locked, "/files/") != tc.isAdmin {
+			t.Errorf("%s: active download link visibility is wrong: %q", tc.name, locked)
+		}
+		if !tc.isAdmin && (!strings.Contains(locked, "dl-locked") || strings.Contains(locked, "dl-btn")) {
+			t.Errorf("%s: monitoring session must see a locked control only: %q", tc.name, locked)
+		}
+	}
+}
+
+// TestDownloadGateNoCredentials pins the locked hint of the per-request gate
+// when no credentials are configured at all.
+func TestDownloadGateNoCredentials(t *testing.T) {
+	resetAuthState(t)
+	locked := gateDownloadLinks(renderDownloadButton("/files/fw01.lan/current.xml", "[current.xml]"), false)
+	if strings.Contains(locked, "/files/") || !strings.Contains(locked, "OPN_AUTH_HASH") {
+		t.Errorf("locked control must explain how to configure credentials: %q", locked)
 	}
 }

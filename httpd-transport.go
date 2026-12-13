@@ -17,6 +17,9 @@ func getHTTPTLS(config *OPNCall) (listen net.Listener, err error) {
 	if (config.Httpd.CAcert != "") != (config.Httpd.CAkey != "") {
 		return nil, errors.New("httpd TLS misconfigured: OPN_HTTPD_CACERT and OPN_HTTPD_CAKEY must be set together")
 	}
+	if config.Httpd.CAClient != "" && config.Httpd.CAcert == "" {
+		return nil, errors.New("httpd TLS misconfigured: OPN_HTTPD_CACLIENT requires OPN_HTTPD_CACERT and OPN_HTTPD_CAKEY")
+	}
 
 	// return plain text listener when not CAcert
 	if config.Httpd.CAcert != "" && config.Httpd.CAkey != "" {

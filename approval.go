@@ -160,6 +160,21 @@ func approvalDBPath(storePath string) string {
 // rename failure (e.g. cross-device store) falls back to copy-then-remove.
 // The migration is idempotent: a store without root-level ledger files is a
 // no-op.
+// ledgerEmpty reports whether the ledger file at path holds no approval row.
+// An unopenable or unreadable file counts as non-empty so it is never replaced.
+func ledgerEmpty(path string) bool {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM approval`).Scan(&n); err != nil {
+		return false
+	}
+	return n == 0
+}
+
 func approvalDBMigrate(storePath string) error {
 	if storePath == "" {
 		return nil
@@ -184,6 +199,14 @@ func approvalDBMigrate(storePath string) error {
 			continue
 		}
 		dst := filepath.Join(dir, name)
+		if _, err := os.Stat(dst); err == nil && ledgerEmpty(dst) {
+			// The .db copy is a fresh empty shell created before the legacy
+			// ledger was migrated: replace it so no recorded approval is lost.
+			approvalClose()
+			for _, name := range _approvalLedgerNames {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
 		if _, err := os.Stat(dst); err == nil {
 			// The .db copy is the canonical one: drop the stale root leftover.
 			if err := os.Remove(src); err != nil {

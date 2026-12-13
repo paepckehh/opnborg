@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -90,9 +91,14 @@ func writeAtomic(tmpDir, path string, data []byte, perm os.FileMode) error {
 // here would race with the git and httpd goroutines. The CONFIG-CURRENT
 // symlink target stays relative (archiveFile is already relative to the
 // server dir) so the store remains portable when copied/moved.
+var storeLocks sync.Map
+
 func checkIntoStore(config *OPNCall, server, ext string, serverXML []byte, ts time.Time, sum [32]byte) error {
 	ext = "." + ext
-	year, month, _ := ts.Date()
+	year, month, _ := ts.UTC().Date()
+	lock, _ := storeLocks.LoadOrStore(filepath.Join(config.Path, server), &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 
 	// per-server archive subtree: <OPN_PATH>/<server>/.archive/<YYYY>/<MM>/
 	store := filepath.Join(_archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))

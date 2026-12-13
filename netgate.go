@@ -66,6 +66,9 @@ func netTargetHost(target string) (host string, ok bool) {
 	}
 	if h, _, err := net.SplitHostPort(server); err == nil {
 		server = h
+	} else {
+		// a bracketed IPv6 literal without a port is a literal, not a name
+		server = strings.TrimSuffix(strings.TrimPrefix(server, "["), "]")
 	}
 	return server, true
 }

@@ -46,7 +46,7 @@ func failTile(status string) string {
 
 // setOPNStatus sets the hive member server status
 func setOPNStatus(config *OPNCall, server, tag, notice string, id int, ts time.Time, degraded, ok bool) {
-	year, month, _ := ts.Date()
+	year, month, _ := ts.UTC().Date()
 	archive := filepath.Join(_archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))
 	if ok {
 		state := _ok
@@ -96,7 +96,7 @@ func setUnifiStatus(config *OPNCall, server, tag, notice string, ts time.Time, r
 	defer unifiMutex.Unlock()
 
 	// setup
-	year, month, _ := ts.Date()
+	year, month, _ := ts.UTC().Date()
 	archive := filepath.Join(_archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))
 
 	if responsive {
@@ -205,21 +205,38 @@ func setUnifiWatchStatus(config *OPNCall, responsive, syncOK bool) {
 	unifiWatchStatus = "<div class=\"member-status\">" + state + "</div><div class=\"member-main\"><span class=\"member-links member-links-ui\">" + linkUI + "</span>" + links + "</div>" + seen + totalBox + lastFileBox + errBox + tagBox
 }
 
-// renderDownloadButton renders one config-file download button. When the
-// request is not from an authenticated admin session the button is rendered
-// as a locked control that opens the auth info dialog explaining how to
-// authenticate. Only authenticated admin sessions get an active download
-// link — this applies both when credentials are armed (monitoring mode
-// shows locked buttons) and when no credentials are configured (locked
-// buttons with setup instructions). Sensitive config files (current.xml,
+// renderDownloadButton renders one config-file download button as an active
+// link. The hive tiles are cached when a backup pass finishes, so the
+// admin-only decision cannot be baked in there: the link carries the dl-btn
+// marker and gateDownloadLinks locks it per request for every session that is
+// not an authenticated admin. Sensitive config files (current.xml,
 // current.unf, archive) must never be downloadable from an unauthenticated
 // monitoring session.
 func renderDownloadButton(href, label string) string {
-	if adminEnabled.Load() {
-		return "<a href=\"" + href + "\"" + _nwin + "><button>" + label + "</button></a>"
+	return "<a class=\"dl-btn\" href=\"" + href + "\" " + _nwin + "><button>" + label + "</button></a>"
+}
+
+// _dlLink matches one active download link as rendered by
+// renderDownloadButton, capturing its label.
+var _dlLink = regexp.MustCompile(`<a class="dl-btn" href="[^"]*" target="_blank" rel="noopener noreferrer"><button>([a-zA-Z0-9.\[\]]*)</button></a>`)
+
+// gateDownloadLinks replaces every download link in a cached tile with a
+// locked control unless the request carries a live admin session.
+func gateDownloadLinks(tile string, isAdmin bool) string {
+	if isAdmin {
+		return tile
 	}
-	if authCredentialsEnabled() {
-		return "<button class=\"dl-locked\" title=\"config downloads are locked in monitoring mode &#8212; authenticate to unlock\" onclick=\"showAuthInfoDialog('config file downloads are locked in monitoring mode, please authenticate')\">" + label + " &#128274;</button>"
-	}
-	return "<button class=\"dl-locked\" title=\"config downloads require admin authentication &#8212; configure credentials to unlock\" onclick=\"showAuthInfoDialog('config file downloads require admin authentication, please configure OPN_AUTH_HASH and OPN_AUTH_SALT')\">" + label + " &#128274;</button>"
+	return _dlLink.ReplaceAllStringFunc(tile, func(m string) string {
+		label := _dlLink.FindStringSubmatch(m)[1]
+		if authCredentialsEnabled() {
+			return lockedDownloadButton(label, "config downloads are locked in monitoring mode &#8212; authenticate to unlock", "config file downloads are locked in monitoring mode, please authenticate")
+		}
+		return lockedDownloadButton(label, "config downloads require admin authentication &#8212; configure credentials to unlock", "config file downloads require admin authentication, please configure OPN_AUTH_HASH and OPN_AUTH_SALT")
+	})
+}
+
+// lockedDownloadButton renders the greyed-out control shown to monitoring
+// sessions; clicking it explains how to authenticate.
+func lockedDownloadButton(label, title, dialog string) string {
+	return "<button class=\"dl-locked\" title=\"" + title + "\" onclick=\"showAuthInfoDialog('" + dialog + "')\">" + label + " &#128274;</button>"
 }

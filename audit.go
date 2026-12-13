@@ -1059,7 +1059,7 @@ func renderAuditCommits(commits []auditCommit, rangeSlug string, admin bool) str
 		// the security-impact classification. The line is highlighted like
 		// the tag line by highlightAuditTagLine.
 		msg := c.message
-		if performer := extractPerformerFromDiff(c.diff); performer != "" {
+		if performer := extractPerformerFromDiff(c.diff); performer != "" && admin {
 			msg = strings.TrimRight(msg, "\n") + "\nchange-performed-by: " + performer
 		}
 		s.WriteString("<pre class=\"audit-message\">")

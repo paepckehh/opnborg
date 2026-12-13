@@ -135,7 +135,7 @@ func renderGitPanel(c *OPNCall) string {
 	var s strings.Builder
 	s.WriteString("<div class=\"dash-panel\"><div class=\"dash-title\">Git Storage</div>")
 	writeDashRow(&s, "Git Management", boolPill(c.Git.Enable))
-	writeDashRow(&s, "Upstream URL", maskIfEmpty(html.EscapeString(c.Git.Upstream)))
+	writeDashRow(&s, "Upstream URL", maskIfEmpty(html.EscapeString(redactURLString(c.Git.Upstream))))
 	writeDashRow(&s, "SSH Key Path", maskIfEmpty(html.EscapeString(c.Git.SSHKey)))
 	s.WriteString("</div>")
 	return s.String()
@@ -470,6 +470,17 @@ func redactURLCredentials(u *url.URL) string {
 	redacted := *u
 	redacted.User = url.User("redacted")
 	return redacted.String()
+}
+
+// redactURLString redacts embedded userinfo of a URL given as a raw string.
+// Anything that does not parse as a URL is returned unchanged; the caller
+// escapes the result for HTML.
+func redactURLString(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return redactURLCredentials(u)
 }
 
 // _rawEnvNames is the fixed list of OPN_* environment variables recognised by

@@ -36,6 +36,7 @@ func actionOPN(server, tag string, config *OPNCall, id int, wg *sync.WaitGroup) 
 		if err = checkInstallPKG(server, config, opn); err != nil {
 			displayChan <- []byte("[SYNC][PKG][FAIL]" + err.Error())
 			degraded = true
+			notice = "[SYNC][PKG][INSTALL-FAIL] " + err.Error()
 		}
 	}
 
@@ -51,7 +52,9 @@ func actionOPN(server, tag string, config *OPNCall, id int, wg *sync.WaitGroup) 
 	// fetch current XML backup from server. When the sync/syslog pre-checks
 	// already pulled the config above, reuse that payload instead of issuing
 	// a second download of the same document.
-	if serverXML == nil {
+	// A failed pre-fetch already ran the full retry cycle: do not double the
+	// download budget for a down appliance.
+	if serverXML == nil && !fetchFail {
 		if serverXML, err = fetchXML(server, config); err != nil {
 			displayChan <- []byte("[BACKUP][ERROR][FAIL:UNABLE-TO-FETCH-XML] " + server + err.Error())
 			setOPNStatus(config, server, tag, notice, id, ts, degraded, false)

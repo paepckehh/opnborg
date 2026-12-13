@@ -97,7 +97,8 @@ func srv(config *OPNCall) error {
 
 	// spin up unifi backup server
 	state = "[DISABLED]"
-	if config.Unifi.Backup.Enable {
+	// one-shot mode exits after a single pass: an unwaited Unifi worker would be cut off mid-flight
+	if config.Daemon && config.Unifi.Backup.Enable {
 		state = "[ENABLED]"
 		// The httpd goroutine (started above) already serves the index page,
 		// which reads unifiStatus under unifiMutex; the init write must take
@@ -112,7 +113,8 @@ func srv(config *OPNCall) error {
 
 	// spin up unifi asset export server
 	state = "[DISABLED]"
-	if config.Unifi.Export.Enable {
+	// one-shot mode exits after a single pass: an unwaited Unifi worker would be cut off mid-flight
+	if config.Daemon && config.Unifi.Export.Enable {
 		state = "[ENABLED]"
 		go srvUnifiExport(config)
 	}
@@ -120,7 +122,8 @@ func srv(config *OPNCall) error {
 
 	// spin up unifi autoBackup folder watch & sync server
 	state = "[DISABLED]"
-	if config.Unifi.Watch.Enable {
+	// one-shot mode exits after a single pass: an unwaited Unifi worker would be cut off mid-flight
+	if config.Daemon && config.Unifi.Watch.Enable {
 		state = "[ENABLED]"
 		// Guarded like unifiStatus above: the httpd render path reads this
 		// global under unifiWatchMutex.
@@ -225,6 +228,9 @@ func srv(config *OPNCall) error {
 				// a failed commit or push must never kill the daemon: the next
 				// tick retries, and the failure is surfaced on the display engine
 				// (and the WebUI dashboard git panel) for the operator.
+				// Without an upstream the next tick skips a clear flag, so re-arm
+				// it or the uncommitted backup waits for the next change.
+				config.dirty.Store(true)
 				displayChan <- []byte("[GIT][REPO][CHECKIN][FAIL] " + err.Error())
 			} else if committed {
 				displayChan <- []byte("[CHANGES-DETECTED][GIT][REPO][CHECKIN][FINISH]")

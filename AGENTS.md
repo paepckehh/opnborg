@@ -103,14 +103,14 @@ All package files live at the repository root (`/`) under `package opnborg`. `cm
 > This applies under all conditions:
 >
 > - When credentials are armed but no admin session is live: `requireAdminFiles`
->   redirects to `config?auth=locked`; `renderDownloadButton` renders locked
+>   redirects to `config?auth=locked`; `gateDownloadLinks` renders locked
 >   controls; audit diffs and approval controls are locked.
 > - When no credentials are configured at all: `requireAdminFiles` returns **403
->   Forbidden** (no login path to redirect to); `renderDownloadButton` renders
+>   Forbidden** (no login path to redirect to); `gateDownloadLinks` renders
 >   locked controls with setup instructions; audit diffs and approval controls
 >   are locked.
 >
-> **Never** make `requireAdminFiles`, `renderDownloadButton`, or the audit
+> **Never** make `requireAdminFiles`, `gateDownloadLinks`, or the audit
 > approval/diff render path a pass-through for unauthenticated sessions. A
 > regression test (`TestConfigFilesNeverAccessibleWithoutAdminSession`) guards
 > this invariant.
@@ -121,8 +121,8 @@ The WebUI page-render routes (`/`, `/config`, `/audit`, `/progress`) are always 
 - **Admin mode** (red/yellow `ADMIN` badge): per-browser-session state unlocked by submitting the admin password via the nav-bar dialog; enables config downloads, audit page with full diffs, forced backup, and approval actions.
 - **Startup validation** (`authInit`, called from `Setup()`): login is armed only when `OPN_AUTH_HASH` + `OPN_AUTH_SALT` are both present, non-empty, non-whitespace, and valid — the hash must be a base64-encoded key decoding to exactly 64 bytes (keylen); the legacy `<base64-key>$<base64-key>` format (key encoded twice) is also accepted for backward compatibility. The salt must base64-decode to >= 8 raw bytes. Invalid content keeps auth fully disabled (`[AUTH][DISABLED]`), the login dialog is never rendered, and `authCheckPassword` refuses every attempt. Even in this state `requireAdminFiles` returns 403 for any non-admin request — config files are never served without authentication.
 - **Middleware** (`auth-http.go`): `requireAdmin(next)` first checks `authCredentialsEnabled()` — with no credentials configured no admin session can ever exist, so a mutating admin action (`/approve`, `/approve-all`) returns **403 Forbidden** and is never a pass-through. When credentials are armed but no live admin session exists, the request is redirected to `./?auth=locked` (HTTP 303). `requireAdminFiles(next)` checks `authIsAdmin(r)` first — if the request carries a live admin session, the file is served; otherwise, when credentials are armed it redirects to `config?auth=locked`, and when no credentials are configured it returns **403 Forbidden**. `requireAdminFiles` is **never** a pass-through: sensitive config files (`current.xml`, `current.unf`, archive) must never be served to an unauthenticated session under any condition. Page-render routes are NOT wrapped with these middleware — they are always open.
-- **`adminEnabled` atomic** (`api.go`/`auth.go`): mirrors the live admin-session state for the render path. `authCheckPassword` sets it `true` on successful login; `authLogout` sets it `false` when the last session is revoked. `renderDownloadButton` (`status.go`) reads it to decide whether to render an active download link or a greyed-out locked control.
-- **Sessions**: successful login mints a 32-byte random token as an HttpOnly SameSite=Strict cookie (`opnborg_auth`, TTL 12 h sliding). `authIsAdmin(q)` is the render-path gate used by `requireAdmin` and `renderDownloadButton`.
+- **Download-button gate** (`status.go`): `renderDownloadButton` always renders the active link (marked `class="dl-btn"`) because the hive tiles are cached when a backup pass finishes. The page render (`getStartHTML`) runs every cached tile through `gateDownloadLinks(tile, authIsAdmin(q))`, which swaps the links for locked controls unless the requesting session is a live admin. The lock decision is therefore made per request, never baked into the cache. `adminEnabled` (`api.go`/`auth.go`) still mirrors the live admin-session state for other render paths.
+- **Sessions**: successful login mints a 32-byte random token as an HttpOnly SameSite=Strict cookie (`opnborg_auth`, TTL 12 h sliding). `authIsAdmin(q)` is the render-path gate used by `requireAdmin` and `gateDownloadLinks`.
 - **Global lockout**: failed logins bump a process-global counter shared across ALL sessions — 10 s after the 1st failure, doubling with each further failure (10s, 20s, 40s, ...). Resets on successful login, daemon restart, or 6 h of inactivity; countdown shown live in nav bar (polled from `/auth/state`).
 - **Credential generator** (`/auth-hash`): enter a password; opnborg derives `OPN_AUTH_HASH` (a single base64-encoded 64-byte Argon2id key; the legacy `<base64-key>$<base64-key>` format is also accepted for backward compatibility) and `OPN_AUTH_SALT` (16 raw random bytes) with Argon2id (time=8, memory=64 MiB, threads=1, keylen=64). The password is never stored or logged. The generator is always available — even when credentials are already armed — and the page makes it absolutely clear that the displayed values are display-only: the operator must manually copy both env vars into the opnborg environment and restart the daemon for them to take effect. The Authentication tile on the config dashboard (`renderAuthPanel`) always shows the `[ Create Authentication Env Vars ]` button linking to the generator, regardless of whether credentials are currently armed.
 - Verification is constant-time (`subtle.ConstantTimeCompare`); all state transitions logged to `displayChan` with `[AUTH]` tags.

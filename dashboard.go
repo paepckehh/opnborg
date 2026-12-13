@@ -64,7 +64,7 @@ func gatherDashboard(config *OPNCall) dashboardStats {
 		storePath:          config.Path,
 		gitEnabled:         config.Git.Enable,
 		upstreamConfigured: config.Git.Upstream != "",
-		upstreamURL:        config.Git.Upstream,
+		upstreamURL:        redactURLString(config.Git.Upstream),
 	}
 	gatherBackupFolder(config, &d)
 	if config.Git.Enable {

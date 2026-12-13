@@ -370,25 +370,25 @@ func authLogout(token string) {
 // mirrors the result into the atomic adminEnabled flag so the render path
 // (greyed-out download buttons) can read it without a request handle.
 func authSessionAdmin(token string) bool {
-	if token == "" {
-		return false
-	}
 	auth.mu.Lock()
 	defer auth.mu.Unlock()
-	exp, ok := auth.sessions[token]
-	if !ok {
-		return false
-	}
-	if time.Now().After(exp) {
+	if exp, ok := auth.sessions[token]; ok {
+		if time.Now().Before(exp) {
+			auth.sessions[token] = time.Now().Add(_authSessionTTL)
+			return true
+		}
 		delete(auth.sessions, token)
-		// mirror the surviving-session count so an expired last session
-		// clears adminEnabled and the render path stops offering unlocked
-		// download buttons that /files/ would correctly refuse.
-		adminEnabled.Store(len(auth.sessions) > 0)
-		return false
 	}
-	auth.sessions[token] = time.Now().Add(_authSessionTTL)
-	return true
+	// drop every expired session so adminEnabled follows the last live
+	// session even when its cookie is never presented again
+	now := time.Now()
+	for t, exp := range auth.sessions {
+		if now.After(exp) {
+			delete(auth.sessions, t)
+		}
+	}
+	adminEnabled.Store(len(auth.sessions) > 0)
+	return false
 }
 
 // authTokenFrom extracts the session cookie from a request.

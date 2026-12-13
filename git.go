@@ -540,6 +540,7 @@ func gitCommit(config *OPNCall, repo *git.Repository) (bool, error) {
 	// top of the staging skip above.
 	if scrubbed, err := gitLedgerScrubIndex(repo); err != nil {
 		displayChan <- []byte("[GIT][REPO][LEDGER][INDEX][FAIL] " + err.Error())
+		return false, fmt.Errorf("approval ledger index scrub failed, commit aborted: %w", err)
 	} else if len(scrubbed) > 0 {
 		displayChan <- []byte("[GIT][REPO][LEDGER][INDEX][WARN] unstaged approval-ledger path(s): " + strings.Join(scrubbed, ","))
 	}
@@ -604,6 +605,7 @@ func gitCommit(config *OPNCall, repo *git.Repository) (bool, error) {
 	leaked, err := gitLedgerVerifyCommit(repo, commit)
 	if err != nil {
 		displayChan <- []byte("[GIT][REPO][LEDGER][VERIFY][FAIL] " + err.Error())
+		return true, fmt.Errorf("approval ledger verify failed: %w", err)
 	} else if len(leaked) > 0 {
 		displayChan <- []byte("[GIT][REPO][LEDGER][VERIFY][FAIL:LEDGER-COMMITTED] " + strings.Join(leaked, ","))
 		return true, fmt.Errorf("approval ledger committed into %s: %s", obj.Hash, strings.Join(leaked, ","))
