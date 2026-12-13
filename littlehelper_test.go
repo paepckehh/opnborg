@@ -11830,3 +11830,49 @@ func TestDownloadGateNoCredentials(t *testing.T) {
 		t.Errorf("locked control must explain how to configure credentials: %q", locked)
 	}
 }
+
+// TestActionOPNFailedPrefetchDoesNotStoreEmptyBackup pins that a failed sync
+// pre-fetch fails the pass instead of storing an empty backup.
+func TestActionOPNFailedPrefetchDoesNotStoreEmptyBackup(t *testing.T) {
+	cfg := &OPNCall{Path: t.TempDir()}
+	cfg.Sync.Enable = true
+	savedHive := hive
+	t.Cleanup(func() { hive = savedHive })
+	hive = make([]string, 1)
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	actionOPN("127.0.0.1:1", "x", cfg, 0, wg)
+	entries, _ := os.ReadDir(cfg.Path)
+	if len(entries) != 0 {
+		t.Fatalf("a failed pre-fetch must not write into the store: %v", entries)
+	}
+}
+
+func TestValidHostPortRejectsZeroPort(t *testing.T) {
+	for addr, want := range map[string]bool{"127.0.0.1:0": false, "0.0.0.0:0": false, ":0": false, "0.0.0.0:99999": false, ":5140": true, "127.0.0.1:6464": true} {
+		if got := validHostPort(addr); got != want {
+			t.Errorf("validHostPort(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestSetupTrimsTargetWhitespace(t *testing.T) {
+	for in, want := range map[string][]string{
+		"fw1.lan:443, fw2.lan:443,": {"fw1.lan:443", "fw2.lan:443"},
+		" , fw1.lan:443 ,":          {"fw1.lan:443"},
+	} {
+		if got := splitTargets(in); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("splitTargets(%q) = %v, want %v", in, got, want)
+		}
+	}
+	if h, _, ok := parseServerTag(" fw01.lan#rack"); !ok || h != "fw01.lan" {
+		t.Errorf("parseServerTag must trim the host, got %q %v", h, ok)
+	}
+}
+
+func TestCheckSetRequiredOPNRejectsEmptyTargetValues(t *testing.T) {
+	t.Setenv("OPN_TARGETS", " , ")
+	if checkSetRequiredOPN() {
+		t.Fatal("an OPN_TARGETS value without a usable member must not enable the OPN backup")
+	}
+}

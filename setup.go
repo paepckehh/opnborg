@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -358,10 +359,10 @@ func Setup() (*OPNCall, error) {
 		if _, ok := os.LookupEnv("OPN_UNIFI_BACKUP_SECRET"); ok {
 			config.Unifi.Backup.Secret = os.Getenv("OPN_UNIFI_BACKUP_SECRET")
 		}
-		if config.Unifi.Backup.User != "" && config.Unifi.Backup.Secret != "" {
+		if config.Unifi.Backup.User != "" && config.Unifi.Backup.Secret != "" && config.Unifi.WebUI.Hostname() != "" {
 			unifiBackupEnable.Store(true)
 			config.Unifi.Backup.Enable = true
-			if _, ok := os.LookupEnv("OPN_UNIFI_VERSION"); !ok {
+			if !isEnv("OPN_UNIFI_VERSION") {
 				return config, errors.New("OPN_UNIFI_VERSION must contain the unifi controller version number (eg.: '5.6.9') when unifi backup is enabled")
 			}
 			config.Unifi.Version = os.Getenv("OPN_UNIFI_VERSION")
@@ -439,6 +440,9 @@ func Setup() (*OPNCall, error) {
 				return nil, fmt.Errorf("env variable 'OPN_SLEEP' must contain a number in seconds without prefix or suffix")
 			}
 		}
+		if config.Sleep > int64((1<<63-1)/time.Second) {
+			return nil, fmt.Errorf("env variable 'OPN_SLEEP' is too large (max %d seconds)", int64((1<<63-1)/time.Second))
+		}
 		if config.Sleep < 10 {
 			config.Sleep = 10
 		}
@@ -456,7 +460,11 @@ func checkSetRequiredOPN() bool {
 	}
 
 	if isEnv("OPN_TARGETS") {
-		tg = append(tg, OPNGroup{Name: "", OPN: true, Member: strings.Split(os.Getenv("OPN_TARGETS"), ",")})
+		members := splitTargets(os.Getenv("OPN_TARGETS"))
+		if len(members) == 0 {
+			return false
+		}
+		tg = append(tg, OPNGroup{Name: "", OPN: true, Member: members})
 		return true
 	}
 
@@ -474,7 +482,7 @@ func checkSetRequiredOPN() bool {
 			continue
 		}
 		group := strings.TrimPrefix(name, _opnTargetsPrefix)
-		members = append(members, val)
+		members = append(members, splitTargets(val)...)
 		desc := os.Getenv(_opnTargetsDescPrefix + group)
 		imgURL := os.Getenv(_opnTargetsImgPrefix + group)
 		tg = append(tg, OPNGroup{
@@ -483,7 +491,7 @@ func checkSetRequiredOPN() bool {
 			Unifi:  false,
 			Desc:   desc,
 			ImgURL: imgURL,
-			Member: strings.Split(val, ","),
+			Member: splitTargets(val),
 		})
 	}
 	if len(members) > 0 {

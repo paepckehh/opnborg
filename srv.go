@@ -14,7 +14,7 @@ import (
 // the worker dispatch in srv() both parse through it so the two can never
 // drift apart (see the AGENTS.md gotcha about the duplicated split).
 func parseServerTag(server string) (host, tag string, ok bool) {
-	s := strings.Split(server, "#")
+	s := strings.Split(strings.TrimSpace(server), "#")
 	if len(s) == 2 && s[1] == "" {
 		s = s[:1] // trailing "#": drop the empty tag
 	}
@@ -260,4 +260,17 @@ func srv(config *OPNCall) error {
 		}
 		<-updateOPN
 	}
+}
+
+// splitTargets splits a comma-separated target list, trims each member and
+// drops empty entries so stray whitespace or a trailing comma never produces
+// an unusable member.
+func splitTargets(v string) []string {
+	var out []string
+	for _, m := range strings.Split(v, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
 }

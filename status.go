@@ -149,7 +149,7 @@ func setUnifiWatchStatus(config *OPNCall, responsive, syncOK bool) {
 	unifiWatchMutex.Lock()
 	defer unifiWatchMutex.Unlock()
 
-	year, month, _ := config.Unifi.Watch.LastTS.Date()
+	year, month, _ := config.Unifi.Watch.LastTS.UTC().Date()
 	archive := filepath.Join(_archive, strconv.Itoa(year), padMonth(strconv.Itoa(int(month))))
 	lastSeen := "n/a"
 	if !config.Unifi.Watch.LastTS.IsZero() {

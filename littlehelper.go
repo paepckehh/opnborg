@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -236,5 +237,6 @@ func validHostPort(addr string) bool {
 			return false
 		}
 	}
-	return true
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }

@@ -633,7 +633,7 @@ func openaiHealthCheck(config *OPNCall) openaiHealth {
 	h.APIReady = true
 	h.ModelCount = len(models.Data)
 	model := strings.TrimSpace(config.OpenAI.Model)
-	h.ModelReady = slices.ContainsFunc(models.Data, func(m openaiModelsModel) bool { return m.ID == model })
+	h.ModelReady = slices.ContainsFunc(models.Data, func(m openaiModelsModel) bool { return ollamaModelMatch(m.ID, model) })
 	for _, m := range models.Data {
 		h.AvailableModels = append(h.AvailableModels, m.ID)
 	}

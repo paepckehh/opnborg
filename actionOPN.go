@@ -54,7 +54,12 @@ func actionOPN(server, tag string, config *OPNCall, id int, wg *sync.WaitGroup) 
 	// a second download of the same document.
 	// A failed pre-fetch already ran the full retry cycle: do not double the
 	// download budget for a down appliance.
-	if serverXML == nil && !fetchFail {
+	if fetchFail {
+		displayChan <- []byte("[BACKUP][ERROR][FAIL:UNABLE-TO-FETCH-XML] " + server)
+		setOPNStatus(config, server, tag, notice, id, ts, degraded, false)
+		return
+	}
+	if serverXML == nil {
 		if serverXML, err = fetchXML(server, config); err != nil {
 			displayChan <- []byte("[BACKUP][ERROR][FAIL:UNABLE-TO-FETCH-XML] " + server + err.Error())
 			setOPNStatus(config, server, tag, notice, id, ts, degraded, false)

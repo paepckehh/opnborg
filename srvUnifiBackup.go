@@ -67,7 +67,7 @@ func srvUnifiBackup(config *OPNCall) {
 	// loop forever
 	for {
 		// reset default state
-		isReachable, backupOK, notice = true, false, "status:ok"
+		isReachable, backupOK, notice = true, false, ""
 
 		// perform authentication
 		res, err := client.Post(config.Unifi.WebUI.String()+"/api/login", "application/json", bytes.NewBuffer(postLogin))

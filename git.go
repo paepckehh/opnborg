@@ -699,8 +699,8 @@ func gitPush(config *OPNCall, repo *git.Repository) error {
 		return err
 	}
 	recordPushTrackingRef(repo, remoteBranch, pushedHash)
-	displayChan <- []byte("[GIT][REPO][PUSH][FINISH] " + upstream)
-	recordPush(true, "pushed to "+upstream)
+	displayChan <- []byte("[GIT][REPO][PUSH][FINISH] " + redactURLString(upstream))
+	recordPush(true, "pushed to "+redactURLString(upstream))
 	return nil
 }
 

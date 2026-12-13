@@ -678,6 +678,9 @@ func renderRawEnvValue(name, val string) string {
 	if _rawEnvSecrets[name] {
 		return "<span class=\"dash-warn\">set (masked)</span>"
 	}
+	if name == "OPN_GIT_UPSTREAM" {
+		return "<code>" + html.EscapeString(redactURLString(val)) + "</code>"
+	}
 	if isTargetEnvName(name) {
 		return formatTargetsDisplay(val)
 	}
