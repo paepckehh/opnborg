@@ -11519,9 +11519,11 @@ func TestAwaitNetGateWaitsUntilDNSResolves(t *testing.T) {
 	t.Cleanup(func() { displayChan = savedChan })
 
 	config := &OPNCall{Targets: "opn01.lan:8443#edge"}
-	probes := awaitNetGate(config, "TEST-GATE")
-	if probes != 3 {
-		t.Errorf("awaitNetGate probes = %d, want 3 (two broken, one healthy)", probes)
+	if ready := awaitNetGate(config, "TEST-GATE", 0); !ready {
+		t.Error("awaitNetGate must pass once the resolver answers")
+	}
+	if calls.Load() != 3 {
+		t.Errorf("gate probes = %d, want 3 (two broken, one healthy)", calls.Load())
 	}
 
 	var waits, ready int
@@ -11559,11 +11561,95 @@ func TestAwaitNetGateSkipsWithoutDNSNames(t *testing.T) {
 	}
 
 	config := &OPNCall{Targets: "10.0.0.1:443,10.0.0.2,[2001:db8::1]:443"}
-	if probes := awaitNetGate(config, "TEST-SKIP"); probes != 0 {
-		t.Errorf("awaitNetGate probes = %d, want 0 without dns-name targets", probes)
+	if ready := awaitNetGate(config, "TEST-SKIP", 0); !ready {
+		t.Error("gate without dns-name targets must pass immediately")
 	}
 	if called {
 		t.Error("gate consulted the resolver although no dns-name targets are configured")
+	}
+}
+
+// TestAwaitNetGateHoldsPassUntilResolverRecovers reproduces the boot-time
+// failure from the field log: the daemon is up before the network is
+// (systemd-resolved answering "server misbehaving"), and an ungated backup
+// pass burned every fetch attempt within seconds. The pass gate must hold
+// the pass, re-probe on the netProbeEvery cadence, and let the fetch run
+// only once the resolver answers.
+func TestAwaitNetGateHoldsPassUntilResolverRecovers(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	savedLookup, savedEvery, savedTimeout := netLookupHost, netProbeEvery, netProbeTimeout
+	t.Cleanup(func() { netLookupHost, netProbeEvery, netProbeTimeout = savedLookup, savedEvery, savedTimeout })
+	netProbeEvery, netProbeTimeout = time.Millisecond, time.Second
+
+	var probes atomic.Int32
+	netLookupHost = func(_ context.Context, name string) error {
+		if probes.Add(1) < 4 {
+			return errors.New("lookup " + name + " on 127.0.0.53:53: server misbehaving")
+		}
+		return nil
+	}
+
+	savedChan := displayChan
+	displayChan = make(chan []byte, 32)
+	t.Cleanup(func() { displayChan = savedChan })
+
+	config := &OPNCall{Targets: "borg01.adm.corp:8443,borg02.adm.corp:8443"}
+	if ready := awaitNetGate(config, "BACKUP", netGateMaxWait); !ready {
+		t.Fatal("gate must pass once the resolver recovers")
+	}
+	// 3 broken probes on the first host, the 4th resolves, then the second host
+	if got := probes.Load(); got != 5 {
+		t.Errorf("resolver lookups = %d, want 5", got)
+	}
+	var waits, ready int
+	for range 32 {
+		select {
+		case msg := <-displayChan:
+			switch {
+			case strings.Contains(string(msg), "[NET][DNS][GATE][WAIT][BACKUP]"):
+				waits++
+			case strings.Contains(string(msg), "[NET][DNS][GATE][READY][BACKUP]"):
+				ready++
+			}
+		default:
+		}
+	}
+	if waits != 3 || ready != 1 {
+		t.Errorf("gate logs: WAIT=%d READY=%d, want 3 and 1", waits, ready)
+	}
+}
+
+// TestAwaitNetGateGivesUpAfterMaxWait pins the bounded pass gate: a name
+// that never resolves must not wedge the backup pass, the gate gives up
+// after maxWait and reports the timeout.
+func TestAwaitNetGateGivesUpAfterMaxWait(t *testing.T) {
+	ensureDisplayDrained(t)
+
+	savedLookup, savedEvery := netLookupHost, netProbeEvery
+	t.Cleanup(func() { netLookupHost, netProbeEvery = savedLookup, savedEvery })
+	netProbeEvery = time.Millisecond
+	netLookupHost = func(context.Context, string) error { return errors.New("server misbehaving") }
+
+	savedChan := displayChan
+	displayChan = make(chan []byte, 32)
+	t.Cleanup(func() { displayChan = savedChan })
+
+	if ready := awaitNetGate(&OPNCall{Targets: "borg01.adm.corp:8443"}, "BACKUP", 5*time.Millisecond); ready {
+		t.Fatal("gate must give up after maxWait while resolution is broken")
+	}
+	found := false
+	for range 32 {
+		select {
+		case msg := <-displayChan:
+			if strings.Contains(string(msg), "[NET][DNS][GATE][TIMEOUT][BACKUP]") {
+				found = true
+			}
+		default:
+		}
+	}
+	if !found {
+		t.Fatal("gate must report its timeout on the display engine")
 	}
 }
 

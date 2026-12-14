@@ -185,6 +185,14 @@ func srv(config *OPNCall) error {
 		// is opnsense hive is enabled
 		if config.Enable {
 
+			// At boot (init) the resolver regularly lags behind the daemon
+			// start (systemd-resolved answering "server misbehaving" until
+			// the interfaces and upstream are up). An ungated first pass
+			// burned all its fetch attempts within seconds and marked every
+			// member FAIL until the next tick, so hold the pass until the
+			// configured fetch targets resolve (bounded: see netgate.go).
+			awaitNetGate(config, "BACKUP", netGateMaxWait)
+
 			// fetch target configuration from master server
 			if config.Sync.Enable {
 				config.Sync.validConf = true

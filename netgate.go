@@ -14,12 +14,16 @@ import (
 // all lag behind the daemon start. Two guards keep the listener paths
 // soft-failing and auto-recovering instead of wedging:
 //
-//   - awaitNetGate holds the httpd/rsyslog bind paths until the configured
-//     DNS-name fetch targets (OPN_TARGETS / OPN_MASTER entries that are not
-//     raw ip literals) resolve. The first probe runs immediately; while
-//     resolution is still broken the failure is logged and re-probed every
-//     netProbeEvery seconds, so no listener is bound onto a
-//     half-initialised network.
+//   - awaitNetGate holds the httpd/rsyslog bind paths and every backup
+//     pass until the configured DNS-name fetch targets (OPN_TARGETS /
+//     OPN_MASTER entries that are not raw ip literals) resolve. The first
+//     probe runs immediately; while resolution is still broken the failure
+//     is logged and re-probed every netProbeEvery seconds, so no listener
+//     is bound onto a half-initialised network and no pass burns its fetch
+//     attempts against a resolver that answers "server misbehaving".
+//     The listener gates wait indefinitely; the backup pass gate gives up
+//     after netGateMaxWait so a permanently misconfigured target name can
+//     never wedge the pass (the members then soft-fail as before).
 //   - listenRetry keeps re-trying a failed bind (listen ip not declared on
 //     any interface yet, TLS material not mounted yet) on the same
 //     cadence, logging while still broken, instead of dropping the
@@ -35,6 +39,9 @@ var (
 	netProbeEvery = 10 * time.Second
 	// netProbeTimeout bounds a single DNS gate probe lookup.
 	netProbeTimeout = 5 * time.Second
+	// netGateMaxWait bounds the backup pass gate: a pass is held at most
+	// this long while the resolver is still booting up.
+	netGateMaxWait = 5 * time.Minute
 )
 
 // netLookupHost resolves a hostname against the system resolver. Swapped
@@ -101,41 +108,50 @@ func netDNSGateHosts(config *OPNCall) []string {
 
 // awaitNetGate blocks until every configured DNS-name fetch target
 // resolves, probing every netProbeEvery seconds and logging on every
-// still-broken probe. It returns the number of probes run (0 when no DNS
-// names are configured: no gate, the caller binds immediately). While the
-// gate holds, the caller has not bound its network listener yet, so a
-// boot-time init without network resources never wedges the daemon - the
-// fetch passes keep soft-failing and auto-recovering on their own timeouts
-// and the WebUI comes up the moment the resolver answers.
-func awaitNetGate(config *OPNCall, service string) int {
+// still-broken probe. It returns false only when maxWait is exceeded while
+// resolution is still broken (maxWait == 0 waits indefinitely) and true
+// when the gate passed or no DNS names are configured (no gate, the caller
+// proceeds immediately). While the listener gates hold, the caller has not
+// bound its network listener yet, so a boot-time init without network
+// resources never wedges the daemon - the listener comes up the moment the
+// resolver answers.
+func awaitNetGate(config *OPNCall, service string, maxWait time.Duration) bool {
 	hosts := netDNSGateHosts(config)
 	if len(hosts) == 0 {
-		return 0
+		return true
 	}
-	probes := 0
-	for {
-		probes++
-		broken := ""
-		for _, host := range hosts {
-			ctx, cancel := context.WithTimeout(context.Background(), netProbeTimeout)
-			err := netLookupHost(ctx, host)
-			cancel()
-			if err != nil {
-				broken = host + ": " + err.Error()
-				break
-			}
-		}
+	for probes := 1; ; probes++ {
+		broken := netGateProbe(hosts)
 		if broken == "" {
 			if probes > 1 {
 				displayChan <- []byte("[NET][DNS][GATE][READY][" + service + "] dns resolution of configured fetch targets recovered after " +
 					strconv.Itoa(probes) + " probes")
 			}
-			return probes
+			return true
 		}
 		displayChan <- []byte("[NET][DNS][GATE][WAIT][" + service + "] dns resolution of configured fetch targets still broken: " +
 			broken + ", re-probing in " + netProbeEvery.String())
+		if maxWait > 0 && time.Duration(probes)*netProbeEvery >= maxWait {
+			displayChan <- []byte("[NET][DNS][GATE][TIMEOUT][" + service + "] dns resolution of configured fetch targets still broken after " +
+				maxWait.String() + ": " + broken + ", proceeding anyway")
+			return false
+		}
 		time.Sleep(netProbeEvery)
 	}
+}
+
+// netGateProbe resolves every gate host once and returns the first broken
+// one with its error, or "" when all resolve.
+func netGateProbe(hosts []string) string {
+	for _, host := range hosts {
+		ctx, cancel := context.WithTimeout(context.Background(), netProbeTimeout)
+		err := netLookupHost(ctx, host)
+		cancel()
+		if err != nil {
+			return host + ": " + err.Error()
+		}
+	}
+	return ""
 }
 
 // listenRetry binds via bind and soft-recovers: while the bind keeps

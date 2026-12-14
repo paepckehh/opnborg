@@ -64,11 +64,12 @@ All package files live at the repository root (`/`) under `package opnborg`. `cm
 - When `config.Git.Enable`, `gitInit(config)` runs once at startup (before the first worker pass) to open-or-init the storage repo and write `.gitignore`.
 - Builds the `servers` slice by splitting `config.Targets` on commas; each entry may carry an asset tag separated by `#` (e.g. `opn01.lan#edge-1`). The host/tag split is centralised in `parseServerTag` (`srv.go`), used by both the hive status-tile init and the worker dispatch.
 - Main loop body per tick:
-  1. Reset `config.dirty` to false.
-  2. If `config.Sync.Enable`: `readMasterConf(config)` pulls the master OPNsense XML and derives the package list (`sync-master.go`).
-  3. For each server: `go actionOPN(...)` with a `sync.WaitGroup`; `wg.Wait()` blocks until the whole hive finishes a pass.
-  4. If `config.dirty.Load()` (set atomically by every check-in path: the OPN workers, `srvUnifiBackup`, `srvUnifiWatch` and `srvUnifiExport` — all four must set it or a refreshed file is never committed on a store without an upstream), run `gitCheckIn` (commit + optional push).
-  5. In daemon mode, block on `<-updateOPN` (tick channel from the background timer, or poked by the `/force` HTTP handler via a non-blocking select). In one-shot mode (`OPN_NODAEMON`), return immediately; `displayChan` is deliberately never closed (`close(displayChan)` exists nowhere) and process exit terminates the log-engine goroutine naturally.
+  1. Pass the network gate: `awaitNetGate(config, "BACKUP", netGateMaxWait)` (`netgate.go`) holds the pass until every configured DNS-name fetch target resolves, re-probing every 10 s, and gives up after 5 minutes. At boot the resolver regularly lags behind the daemon (systemd-resolved answering `server misbehaving`); without the gate the first pass burned all fetch attempts within seconds and marked every member FAIL until the next tick.
+  2. Reset `config.dirty` to false.
+  3. If `config.Sync.Enable`: `readMasterConf(config)` pulls the master OPNsense XML and derives the package list (`sync-master.go`).
+  4. For each server: `go actionOPN(...)` with a `sync.WaitGroup`; `wg.Wait()` blocks until the whole hive finishes a pass.
+  5. If `config.dirty.Load()` (set atomically by every check-in path: the OPN workers, `srvUnifiBackup`, `srvUnifiWatch` and `srvUnifiExport` — all four must set it or a refreshed file is never committed on a store without an upstream), run `gitCheckIn` (commit + optional push).
+  6. In daemon mode, block on `<-updateOPN` (tick channel from the background timer, or poked by the `/force` HTTP handler via a non-blocking select). In one-shot mode (`OPN_NODAEMON`), return immediately; `displayChan` is deliberately never closed (`close(displayChan)` exists nowhere) and process exit terminates the log-engine goroutine naturally.
 
 ### Per-server backup (`actionOPN.go`)
 

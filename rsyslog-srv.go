@@ -39,7 +39,7 @@ func startRSysLog(config *OPNCall) {
 	// (listen ip not declared on any interface yet) is logged and retried
 	// every netProbeEvery seconds instead of dropping the collector for
 	// good, so the daemon auto-recovers its syslog listener.
-	awaitNetGate(config, "RSYSLOG")
+	awaitNetGate(config, "RSYSLOG", 0)
 
 	// setup log server
 	for attempt := 1; ; attempt++ {

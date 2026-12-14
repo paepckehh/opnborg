@@ -56,8 +56,8 @@ func startWeb(c *OPNCall) {
 	// (interface, ip, socket, resolver) may be declared yet, and binding onto
 	// a half-initialised network wedges or drops the WebUI. The gate probes
 	// every netProbeEvery seconds and logs while resolution is still broken;
-	// backup passes meanwhile keep soft-failing on their own timeouts.
-	awaitNetGate(c, "HTTPD")
+	// backup passes run behind their own bounded gate (srv.go).
+	awaitNetGate(c, "HTTPD", 0)
 
 	// get listener, bind ports. A failing bind (listen ip not declared on any
 	// interface yet, TLS material not mounted yet) soft-fails and retries on

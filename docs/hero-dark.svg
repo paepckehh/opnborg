@@ -42,7 +42,7 @@
 <rect x="412.0" y="282.0" width="76.0" height="30" rx="15.0" fill="#12203a" stroke="#2c4c78" stroke-width="1"/><text x="450.0" y="301.0" class="mono" font-size="11" font-weight="600" fill="#6fdc85" text-anchor="middle" letter-spacing="0.8">GO-GIT</text>
 <rect x="498.0" y="282.0" width="84.0" height="30" rx="15.0" fill="#12203a" stroke="#2c4c78" stroke-width="1"/><text x="540.0" y="301.0" class="mono" font-size="11" font-weight="600" fill="#e3b341" text-anchor="middle" letter-spacing="0.8">RFC5424</text>
 <text x="66.0" y="340.0" class="mono" font-size="12" font-weight="400" fill="#9db2cc" text-anchor="start" opacity="0.75">go run paepcke.de/opnborg/cmd/opnborg@main</text>
-<text x="1214.0" y="340.0" class="mono" font-size="11" font-weight="400" fill="#9db2cc" text-anchor="end" letter-spacing="0.8" opacity="0.75">EST. 2024-09-14  ·  v0.1.254  ·  312 TAGGED RELEASES  ·  2 YEARS IN PUBLIC</text>
+<text x="1214.0" y="340.0" class="mono" font-size="11" font-weight="400" fill="#9db2cc" text-anchor="end" letter-spacing="0.8" opacity="0.75">EST. 2024-09-14  ·  v0.1.255  ·  312 TAGGED RELEASES  ·  2 YEARS IN PUBLIC</text>
 <rect x="664" y="46" width="552" height="268" rx="18" fill="#0e1828" stroke="#24395c" filter="url(#shadow)"/>
 <rect x="664" y="46" width="552" height="46" rx="18" fill="#132135"/>
 <rect x="664" y="74" width="552" height="18" fill="#132135"/>
