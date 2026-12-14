@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// _unifiRetryMax caps the backoff between startup backup retries.
+const _unifiRetryMax = 10 * time.Minute
+
 // perform unifi backup
 func srvUnifiBackup(config *OPNCall) {
 
@@ -61,8 +64,22 @@ func srvUnifiBackup(config *OPNCall) {
 	ts := time.Now()
 	isReachable, backupOK, notice := false, false, ""
 
+	// unifiStartupPending is cleared by the first successful startup backup:
+	// until then a failed pass is retried with backoff instead of waiting for
+	// the next daily trigger, which would leave the store a day behind.
+	unifiStartupPending := true
+	// unifiRetry is the backoff between startup backup retries, doubling up
+	// to _unifiRetryMax.
+	unifiRetry := netProbeEvery
+
 	// enfore init backup
 	unifiBackupNow.Store(true)
+
+	// Wait until the controller's DNS name resolves before the first
+	// attempt: at boot the daemon is regularly up before the resolver answers
+	// (see netgate.go). The gate is bounded; a controller that stays
+	// unreachable is handled by the retry below.
+	awaitNetGateHosts(netGateName(server), "UNIFI-BACKUP", netGateMaxWait)
 
 	// loop forever
 	for {
@@ -195,6 +212,7 @@ func srvUnifiBackup(config *OPNCall) {
 									// flag git store as dirty only on a successful checkin
 									config.dirty.Store(true)
 									displayChan <- []byte("[UNIFI][BACKUP][SUCCESSFUL]")
+									unifiStartupPending = false
 								}
 							}
 						}
@@ -207,7 +225,19 @@ func srvUnifiBackup(config *OPNCall) {
 		// set unifi status
 		setUnifiStatus(config, server, config.Unifi.Tag, notice, time.Now(), isReachable, backupOK)
 
-		// wait for next round trigger
+		// wait for next round trigger, or retry the startup backup
+		if unifiStartupPending {
+			unifiBackupNow.Store(true)
+			displayChan <- []byte("[UNIFI][BACKUP][WARN][RETRY:STARTUP-BACKUP] controller not backed up yet, retrying in " +
+				unifiRetry.String())
+			wait := unifiRetry
+			unifiRetry = min(wait*2, _unifiRetryMax)
+			select {
+			case <-time.After(wait):
+			case <-updateUnifiBackup:
+			}
+			continue
+		}
 		<-updateUnifiBackup
 	}
 }

@@ -11569,6 +11569,85 @@ func TestAwaitNetGateSkipsWithoutDNSNames(t *testing.T) {
 	}
 }
 
+// TestSrvUnifiBackupRetriesStartupUntilSuccessful pins the startup contract
+// of the Unifi backup worker: a controller that is not ready yet (here: two
+// failed logins) must not push the first backup to the next daily trigger.
+// The worker retries with backoff until the startup backup is checked in.
+func TestSrvUnifiBackupRetriesStartupUntilSuccessful(t *testing.T) {
+	ensureDisplayDrained(t)
+	savedEvery := netProbeEvery
+	t.Cleanup(func() { netProbeEvery = savedEvery })
+	netProbeEvery = time.Millisecond
+
+	var logins, downloads atomic.Int32
+	unf := bytes.Repeat([]byte("unf-backup-payload"), 128)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/login":
+			if logins.Add(1) <= 2 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+		case "/api/s/default/cmd/system":
+		case "/dl/backup/9.0.0.unf":
+			downloads.Add(1)
+			_, _ = w.Write(unf)
+			return
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	webUI, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	savedChan := displayChan
+	displayChan = make(chan []byte, 512)
+	t.Cleanup(func() { displayChan = savedChan })
+
+	config := &OPNCall{Path: t.TempDir()}
+	config.Unifi.Version = "9.0.0"
+	config.Unifi.WebUI = webUI
+	config.Unifi.Backup.User, config.Unifi.Backup.Secret = "u", "s"
+	go srvUnifiBackup(config)
+
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case msg := <-displayChan:
+			if strings.Contains(string(msg), "[UNIFI][BACKUP][SUCCESSFUL]") {
+				if !config.dirty.Load() {
+					t.Error("successful backup check-in must flag the store dirty")
+				}
+				if got := logins.Load(); got != 3 {
+					t.Errorf("login attempts = %d, want 3 (two failing, one passing)", got)
+				}
+				if got := downloads.Load(); got != 1 {
+					t.Errorf("download requests = %d, want 1", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatalf("startup backup never succeeded: logins=%d downloads=%d", logins.Load(), downloads.Load())
+		}
+	}
+}
+
+// TestNetGateName pins the gate host list of a bare controller name: only
+// resolver names gate, raw ip literals never do.
+func TestNetGateName(t *testing.T) {
+	if hosts := netGateName("unifi.lan"); len(hosts) != 1 || hosts[0] != "unifi.lan" {
+		t.Errorf("netGateName(unifi.lan) = %v, want [unifi.lan]", hosts)
+	}
+	if hosts := netGateName("10.0.0.7"); len(hosts) != 0 {
+		t.Errorf("netGateName(10.0.0.7) = %v, want no gate", hosts)
+	}
+}
+
 // TestAwaitNetGateHoldsPassUntilResolverRecovers reproduces the boot-time
 // failure from the field log: the daemon is up before the network is
 // (systemd-resolved answering "server misbehaving"), and an ungated backup

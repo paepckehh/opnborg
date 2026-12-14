@@ -116,7 +116,20 @@ func netDNSGateHosts(config *OPNCall) []string {
 // resources never wedges the daemon - the listener comes up the moment the
 // resolver answers.
 func awaitNetGate(config *OPNCall, service string, maxWait time.Duration) bool {
-	hosts := netDNSGateHosts(config)
+	return awaitNetGateHosts(netDNSGateHosts(config), service, maxWait)
+}
+
+// netGateName returns the gate host list for a single bare host name: nil
+// for a raw ip literal, which never needs the resolver.
+func netGateName(host string) []string {
+	if netDNSName(host) {
+		return []string{host}
+	}
+	return nil
+}
+
+// awaitNetGateHosts is the gate over an explicit host list (see awaitNetGate).
+func awaitNetGateHosts(hosts []string, service string, maxWait time.Duration) bool {
 	if len(hosts) == 0 {
 		return true
 	}

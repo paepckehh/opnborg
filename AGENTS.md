@@ -71,6 +71,8 @@ All package files live at the repository root (`/`) under `package opnborg`. `cm
   5. If `config.dirty.Load()` (set atomically by every check-in path: the OPN workers, `srvUnifiBackup`, `srvUnifiWatch` and `srvUnifiExport` — all four must set it or a refreshed file is never committed on a store without an upstream), run `gitCheckIn` (commit + optional push).
   6. In daemon mode, block on `<-updateOPN` (tick channel from the background timer, or poked by the `/force` HTTP handler via a non-blocking select). In one-shot mode (`OPN_NODAEMON`), return immediately; `displayChan` is deliberately never closed (`close(displayChan)` exists nowhere) and process exit terminates the log-engine goroutine naturally.
 
+- Unifi startup backup (`srvUnifiBackup.go`): the worker first waits at a bounded DNS gate (`awaitNetGateHosts(netGateName(...), "UNIFI-BACKUP", netGateMaxWait)`) until the controller's name resolves. Until the first startup backup is checked in, a failed attempt is retried with backoff (`netProbeEvery`, doubling up to `_unifiRetryMax`, 10 minutes) instead of waiting for the next daily trigger, which would leave the store a day behind. `TestSrvUnifiBackupRetriesStartupUntilSuccessful` guards this.
+
 ### Per-server backup (`actionOPN.go`)
 
 1. If sync or syslog is enabled, `fetchOPN(server, config)` pulls + XML-unmarshals the live config into an `*Opnsense` (`struct-xml-opn.go`) and returns the raw XML payload, which `actionOPN` reuses for the check-in below (single download per pass).
